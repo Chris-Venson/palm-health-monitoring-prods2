@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronUp,
   Calendar,
+  Layers,
   Loader2,
 } from "lucide-react";
 import "leaflet/dist/leaflet.css";
@@ -25,6 +26,7 @@ const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 // Zoom level settings
 const MAX_ZOOM = 20;
 const MAX_NATIVE_ZOOM = 18;
+const YEARS = [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025];
 
 // Centroids for all 16 kecamatan in Rokan Hulu
 const DISTRICT_CENTERS = {
@@ -138,13 +140,24 @@ function MapFlyTo({ district }) {
 export default function MapPanel({
   district = "Rambah Hilir",
   onSelectDistrict,
+  classYear: controlledClassYear,
+  onClassYearChange,
   compact = false,
 }) {
   const [layers, setLayers] = useState(null);
   const [error, setError] = useState("");
   const [activeLayer, setActiveLayer] = useState("Deteksi Sawit");
   const [opacity, setOpacity] = useState(0.85);
-  const [year, setYear] = useState(2025);
+  const [citraYear, setCitraYear] = useState(2025);
+  const [internalClassYear, setInternalClassYear] = useState(2025);
+  const classYear = controlledClassYear ?? internalClassYear;
+  const setClassYear = (nextYear) => {
+    if (onClassYearChange) {
+      onClassYearChange(nextYear);
+    } else {
+      setInternalClassYear(nextYear);
+    }
+  };
   const [isYearLoading, setIsYearLoading] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [legendMinimized, setLegendMinimized] = useState(false);
@@ -188,13 +201,13 @@ export default function MapPanel({
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
   }, []);
 
-  // Fetch map layers for selected district and year
+  // Fetch map layers for selected district, citraYear, and classYear
   useEffect(() => {
     const controller = new AbortController();
     setIsYearLoading(true);
 
     fetch(
-      `${API_URL}/api/map-layers?district=${encodeURIComponent(district)}&year=${year}`,
+      `${API_URL}/api/map-layers?district=${encodeURIComponent(district)}&citra_year=${citraYear}&class_year=${classYear}`,
       {
         signal: controller.signal,
       }
@@ -221,7 +234,7 @@ export default function MapPanel({
       });
 
     return () => controller.abort();
-  }, [district, year]);
+  }, [district, citraYear, classYear]);
 
   return (
     <section className={`map-panel ${compact ? "map-compact" : ""}`}>
@@ -250,9 +263,9 @@ export default function MapPanel({
             />
 
             {/* Citra Sentinel-2 RGB hanya untuk tahun-tahun historis (< 2025) */}
-            {year < 2025 && layers.satellite && (
+            {citraYear < 2025 && layers.satellite && (
               <TileLayer
-                key={`satellite-${layers.district || district}-${year}`}
+                key={`satellite-${layers.district || district}-${citraYear}`}
                 url={layers.satellite}
                 maxZoom={MAX_ZOOM}
                 maxNativeZoom={MAX_NATIVE_ZOOM}
@@ -271,10 +284,22 @@ export default function MapPanel({
               />
             )}
 
-            {/* Layer deteksi sawit */}
+            {/* Layer deteksi sawit (tahunan 2018-2025 jika tersedia, fallback ke count 2015-2025) */}
             {activeLayer === "Deteksi Sawit" && (
               <TileLayer
-                key={`sawit-${layers.district || district}`}
+                key={`sawit-annual-${layers.district || district}-${classYear}-${Boolean(layers.sawitAnnual)}`}
+                url={layers.sawitAnnual || layers.sawitCount}
+                opacity={opacity}
+                maxZoom={MAX_ZOOM}
+                maxNativeZoom={MAX_NATIVE_ZOOM}
+                attribution="Google Earth Engine"
+              />
+            )}
+
+            {/* Layer frekuensi sawit 2015-2025 */}
+            {activeLayer === "Frekuensi 2015–2025" && (
+              <TileLayer
+                key={`sawit-count-${layers.district || district}`}
                 url={layers.sawitCount}
                 opacity={opacity}
                 maxZoom={MAX_ZOOM}
@@ -351,7 +376,7 @@ export default function MapPanel({
               <>
                 <div className="map-loader" />
                 <strong>
-                  Memuat peta Google Earth Engine ({district} - {year})...
+                  Memuat peta Google Earth Engine ({district} - {citraYear})...
                 </strong>
               </>
             )}
@@ -362,7 +387,7 @@ export default function MapPanel({
         <div className="map-layer-tabs">
           <b>Layer:</b>
 
-          {["Deteksi Sawit", "Kesehatan Sawit"].map((item) => (
+          {["Deteksi Sawit", "Frekuensi 2015–2025", "Kesehatan Sawit"].map((item) => (
             <button
               key={item}
               type="button"
@@ -406,7 +431,7 @@ export default function MapPanel({
 
           {!legendMinimized && (
             <div className="map-legend-body">
-              {activeLayer === "Deteksi Sawit" ? (
+              {activeLayer === "Deteksi Sawit" || activeLayer === "Frekuensi 2015–2025" ? (
                 <>
                   <span>
                     <i className="legend-dot healthy" />
@@ -456,54 +481,61 @@ export default function MapPanel({
           )}
         </div>
 
-        {/* Year Slider (2018 - Sekarang) */}
+        {/* Independent Year Controls: Citra Satelit & Klasifikasi Sawit */}
         <div className="map-year-control" ref={yearControlRef}>
-          <div className="year-control-header">
-            <div className="year-title">
-              <Calendar size={13} />
-              <span>Tahun Citra:</span>
-              <strong>{year === 2025 ? `${year} (Sekarang)` : year}</strong>
+          {[
+            {
+              id: "citra",
+              label: "Tahun Citra:",
+              value: citraYear,
+              onChange: setCitraYear,
+              icon: <Calendar size={12} />,
+              showLoader: true,
+            },
+            {
+              id: "class",
+              label: "Tahun Klasifikasi:",
+              value: classYear,
+              onChange: setClassYear,
+              icon: <Layers size={12} />,
+              showLoader: false,
+            },
+          ].map((ctrl, idx) => (
+            <div key={ctrl.id} className={`year-group ${idx > 0 ? "with-divider" : ""}`}>
+              <div className="year-control-header">
+                <div className="year-title">
+                  {ctrl.icon}
+                  <span>{ctrl.label}</span>
+                  <strong>{ctrl.value === 2025 ? `${ctrl.value} (Now)` : ctrl.value}</strong>
+                </div>
+                {ctrl.showLoader && isYearLoading && (
+                  <span className="year-loading-pill">
+                    <Loader2 size={10} className="map-loader" /> Memuat...
+                  </span>
+                )}
+              </div>
+              <div className="year-buttons">
+                {YEARS.map((y) => (
+                  <button
+                    key={y}
+                    type="button"
+                    className={`year-btn ${y === ctrl.value ? "active" : ""}`}
+                    onClick={() => ctrl.onChange(y)}
+                  >
+                    {y === 2025 ? "Now" : y}
+                  </button>
+                ))}
+              </div>
             </div>
-            {isYearLoading && (
-              <span className="year-loading-pill">
-                <Loader2 size={10} className="map-loader" /> Memuat citra...
-              </span>
-            )}
-          </div>
-          <div className="year-slider-row">
-            <span className="year-endpoint">2018</span>
-            <input
-              type="range"
-              min={2018}
-              max={2025}
-              step={1}
-              value={year}
-              onChange={(e) => setYear(Number(e.target.value))}
-              className="year-slider-input"
-              aria-label="Pilih tahun citra satelit"
-            />
-            <span className="year-endpoint">2025</span>
-          </div>
-          <div className="year-buttons">
-            {[2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025].map((y) => (
-              <button
-                key={y}
-                type="button"
-                className={`year-btn ${y === year ? "active" : ""}`}
-                onClick={() => setYear(y)}
-              >
-                {y === 2025 ? "Now" : y}
-              </button>
-            ))}
-          </div>
+          ))}
         </div>
 
         <div className="map-place-label">{district}</div>
 
         <div className="map-credit">
-          {year === 2025
+          {citraYear === 2025
             ? "Google Earth Engine · Google Hybrid (HD)"
-            : `Google Earth Engine · Sentinel-2 (${year})`}
+            : `Google Earth Engine · Sentinel-2 (${citraYear})`}
         </div>
       </div>
     </section>

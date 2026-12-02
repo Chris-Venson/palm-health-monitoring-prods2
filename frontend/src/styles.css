@@ -412,3 +412,14 @@ select { width: 100%; background: #fbfcfb; border: 1px solid #e5ebe6; border-rad
   color: white;
   font-weight: 700;
 }
+
+.year-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.year-group.with-divider {
+  padding-top: 6px;
+  border-top: 1px solid #e7eee8;
+}

@@ -135,6 +135,7 @@ function HealthDetails({ selectedDistrict, onSelectDistrict, data, loading, erro
 
 export default function Dashboard() {
   const [selectedDistrict, setSelectedDistrict] = useState("Rambah Hilir");
+  const [selectedClassYear, setSelectedClassYear] = useState(2025);
   const [statsData, setStatsData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -144,7 +145,9 @@ export default function Dashboard() {
     setLoading(true);
     setError(null);
 
-    fetch(`${API_URL}/api/statistics?district=${encodeURIComponent(selectedDistrict)}`)
+    fetch(
+      `${API_URL}/api/statistics?district=${encodeURIComponent(selectedDistrict)}&year=${selectedClassYear}`
+    )
       .then((res) => {
         if (!res.ok) {
           throw new Error("Gagal mengambil data statistik");
@@ -167,7 +170,7 @@ export default function Dashboard() {
     return () => {
       isCancelled = true;
     };
-  }, [selectedDistrict]);
+  }, [selectedDistrict, selectedClassYear]);
 
   const cards = [
     {
@@ -217,6 +220,8 @@ export default function Dashboard() {
         <MapPanel
           district={selectedDistrict}
           onSelectDistrict={setSelectedDistrict}
+          classYear={selectedClassYear}
+          onClassYearChange={setSelectedClassYear}
         />
         <HealthDetails
           selectedDistrict={selectedDistrict}

@@ -32,6 +32,11 @@ DISTRICT_SAWIT_ASSETS = {
     "Rambah Hilir": "projects/proyek-ds-488707/assets/sawit_classification_count_2015_2025",
     "Bangun Purba": "projects/proyek-ds-488707/assets/sawit_count_bangun_purba_2015_2025",
     "Bonai Darussalam": "projects/proyek-ds-488707/assets/sawit_count_bonai_darussalam_2015_2025",
+    "Kabun": "projects/proyek-ds-488707/assets/sawit_count_kabun_2015_2025",
+}
+
+DISTRICT_ANNUAL_ASSETS = {
+    "Rambah Hilir": "projects/proyek-ds-488707/assets/sawit_annual_rambah_hilir_2018_2025",
 }
 
 default_sawit_count = ee.Image(
@@ -60,6 +65,23 @@ def get_sawit_image(norm_name: str) -> ee.Image:
         return ee.ImageCollection(clipped_images).mosaic()
 
     return default_sawit_count
+
+
+def get_annual_sawit_image(norm_name: str, year: int) -> ee.Image | None:
+    band_name = f"sawit_{year}"
+    if norm_name in DISTRICT_ANNUAL_ASSETS:
+        return ee.Image(DISTRICT_ANNUAL_ASSETS[norm_name]).select(band_name)
+
+    if norm_name == "Semua Kecamatan" and DISTRICT_ANNUAL_ASSETS:
+        clipped_images = [
+            ee.Image(asset_id)
+            .select(band_name)
+            .clip(get_district_boundary(dist_name).geometry())
+            for dist_name, asset_id in DISTRICT_ANNUAL_ASSETS.items()
+        ]
+        return ee.ImageCollection(clipped_images).mosaic()
+
+    return None
 
 # Centroids for all 16 kecamatan in Rokan Hulu
 DISTRICT_CENTERS = {
@@ -171,8 +193,12 @@ def get_all_boundaries_tile_url():
 # 5. GENERATE MAP TILE URLS PER KECAMATAN
 # ==========================================
 
-@lru_cache(maxsize=128)
-def get_map_layers(district_name: str = "Rambah Hilir", year: int = 2025):
+@lru_cache(maxsize=256)
+def get_map_layers(
+    district_name: str = "Rambah Hilir",
+    citra_year: int = 2025,
+    class_year: int = 2025,
+):
     norm_name = normalize_district_name(district_name)
 
     dist_boundary = get_district_boundary(norm_name)
@@ -181,8 +207,8 @@ def get_map_layers(district_name: str = "Rambah Hilir", year: int = 2025):
 
     # Sentinel-2 RGB composite only generated for historical years (< 2025)
     satellite_url = None
-    if year < 2025:
-        satellite_img = create_satellite_image(dist_roi, year)
+    if citra_year < 2025:
+        satellite_img = create_satellite_image(dist_roi, citra_year)
         satellite_map = satellite_img.getMapId({
             "min": 0,
             "max": 3000,
@@ -206,6 +232,16 @@ def get_map_layers(district_name: str = "Rambah Hilir", year: int = 2025):
         ]
     })
 
+    annual_url = None
+    annual_img = get_annual_sawit_image(norm_name, class_year)
+    if annual_img is not None:
+        annual_map = annual_img.clip(dist_roi).getMapId({
+            "min": 0,
+            "max": 1,
+            "palette": ["cb181d", "238b45"],
+        })
+        annual_url = annual_map["tile_fetcher"].url_format
+
     center = (
         DISTRICT_CENTERS.get(district_name)
         or DISTRICT_CENTERS.get(norm_name)
@@ -217,11 +253,13 @@ def get_map_layers(district_name: str = "Rambah Hilir", year: int = 2025):
         "allBoundaries": get_all_boundaries_tile_url(),
         "boundary": boundary_map["tile_fetcher"].url_format,
         "sawitCount": count_map["tile_fetcher"].url_format,
+        "sawitAnnual": annual_url,
         "satellite": satellite_url,
         "center": center,
         "zoom": zoom,
         "district": district_name,
-        "year": year,
+        "citraYear": citra_year,
+        "classYear": class_year,
     }
 
 
@@ -229,8 +267,8 @@ def get_map_layers(district_name: str = "Rambah Hilir", year: int = 2025):
 # 6. CALCULATE AREA STATISTICS (GEE)
 # ==========================================
 
-@lru_cache(maxsize=32)
-def calculate_statistics(district_name: str = "Rambah Hilir"):
+@lru_cache(maxsize=128)
+def calculate_statistics(district_name: str = "Rambah Hilir", year: int | None = None):
     norm_name = normalize_district_name(district_name)
 
     dist_boundary = get_district_boundary(norm_name)
@@ -238,15 +276,22 @@ def calculate_statistics(district_name: str = "Rambah Hilir"):
     dist_roi = dist_boundary.geometry()
     pixel_area_ha = ee.Image.pixelArea().divide(10000)
 
-    sawit_img = get_sawit_image(norm_name)
+    annual_img = get_annual_sawit_image(norm_name, year) if year is not None else None
+    if annual_img is not None:
+        sawit_mask = annual_img.eq(1)
+        non_sawit_mask = annual_img.eq(0)
+        source = f"annual_{year}"
+    else:
+        sawit_img = get_sawit_image(norm_name)
+        sawit_mask = sawit_img.gte(5)
+        non_sawit_mask = sawit_img.lt(5).And(sawit_img.gte(0))
+        source = "count_2015_2025"
 
     # Combine calculations into single reduceRegion call for speed
     combined = ee.Image.cat([
         pixel_area_ha.rename("total_area"),
-        pixel_area_ha.updateMask(sawit_img.gte(5)).rename("sawit_area"),
-        pixel_area_ha.updateMask(
-            sawit_img.lt(5).And(sawit_img.gte(0))
-        ).rename("non_sawit_area"),
+        pixel_area_ha.updateMask(sawit_mask).rename("sawit_area"),
+        pixel_area_ha.updateMask(non_sawit_mask).rename("non_sawit_area"),
     ])
 
     stats = combined.reduceRegion(
@@ -271,6 +316,8 @@ def calculate_statistics(district_name: str = "Rambah Hilir"):
 
     return {
         "district": district_name,
+        "year": year,
+        "source": source,
         "totalAreaHa": round(total_area, 2),
         "sawitHa": round(sawit_area, 2),
         "sawitPct": sawit_pct,
@@ -298,13 +345,19 @@ def home():
 @app.get("/api/map-layers")
 def map_layers(
     district: str = Query("Rambah Hilir"),
-    year: int = Query(2025, ge=2018, le=2026)
+    citra_year: int | None = Query(None, ge=2018, le=2026),
+    class_year: int | None = Query(None, ge=2018, le=2026),
+    year: int = Query(2025, ge=2018, le=2026),
 ):
-
-    return get_map_layers(district, year)
+    resolved_citra_year = citra_year if citra_year is not None else year
+    resolved_class_year = class_year if class_year is not None else year
+    return get_map_layers(district, resolved_citra_year, resolved_class_year)
 
 
 @app.get("/api/statistics")
-def statistics(district: str = Query("Rambah Hilir")):
+def statistics(
+    district: str = Query("Rambah Hilir"),
+    year: int | None = Query(None, ge=2018, le=2026),
+):
 
-    return calculate_statistics(district)
+    return calculate_statistics(district, year)
