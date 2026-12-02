@@ -37,6 +37,7 @@ DISTRICT_SAWIT_ASSETS = {
 
 DISTRICT_ANNUAL_ASSETS = {
     "Rambah Hilir": "projects/proyek-ds-488707/assets/sawit_annual_rambah_hilir_2018_2025",
+    "Bangun Purba": "projects/proyek-ds-488707/assets/sawit_annual_bangun_purba_2018_2025",
 }
 
 default_sawit_count = ee.Image(
