@@ -3,7 +3,9 @@ import {
   MapContainer,
   TileLayer,
   GeoJSON,
+  Popup,
   useMap,
+  useMapEvents,
 } from "react-leaflet";
 import L from "leaflet";
 import {
@@ -137,6 +139,27 @@ function MapFlyTo({ district }) {
   return null;
 }
 
+function AnomalyClickInspector({ enabled, district, onSelectCell }) {
+  useMapEvents({
+    click: async (e) => {
+      if (!enabled) return;
+      const { lat, lng } = e.latlng;
+      try {
+        const res = await fetch(
+          `${API_URL}/api/anomaly-cell?lat=${lat}&lon=${lng}&district=${encodeURIComponent(district)}`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        onSelectCell(data.found ? data : null);
+      } catch {
+        onSelectCell(null);
+      }
+    },
+  });
+
+  return null;
+}
+
 export default function MapPanel({
   district = "Rambah Hilir",
   onSelectDistrict,
@@ -161,6 +184,9 @@ export default function MapPanel({
   const [isYearLoading, setIsYearLoading] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [legendMinimized, setLegendMinimized] = useState(false);
+  const [anomalyFilter, setAnomalyFilter] = useState("all");
+  const [anomalyYearScope, setAnomalyYearScope] = useState("all");
+  const [selectedCell, setSelectedCell] = useState(null);
 
   const mapArtRef = useRef(null);
   const yearControlRef = useRef(null);
@@ -219,8 +245,8 @@ export default function MapPanel({
         return response.json();
       })
       .then((data) => {
-        if (!data.boundary || !data.sawitCount) {
-          throw new Error("URL layer GEE belum lengkap.");
+        if (!data.sawitCount) {
+          throw new Error("URL layer klasifikasi belum lengkap.");
         }
 
         setLayers(data);
@@ -291,8 +317,8 @@ export default function MapPanel({
                 url={layers.sawitAnnual || layers.sawitCount}
                 opacity={opacity}
                 maxZoom={MAX_ZOOM}
-                maxNativeZoom={MAX_NATIVE_ZOOM}
-                attribution="Google Earth Engine"
+                maxNativeZoom={layers.source === "geotiff" ? MAX_ZOOM : MAX_NATIVE_ZOOM}
+                attribution={layers.source === "geotiff" ? "GeoTIFF Lokal (20m)" : "Google Earth Engine"}
               />
             )}
 
@@ -303,15 +329,67 @@ export default function MapPanel({
                 url={layers.sawitCount}
                 opacity={opacity}
                 maxZoom={MAX_ZOOM}
-                maxNativeZoom={MAX_NATIVE_ZOOM}
-                attribution="Google Earth Engine"
+                maxNativeZoom={layers.source === "geotiff" ? MAX_ZOOM : MAX_NATIVE_ZOOM}
+                attribution={layers.source === "geotiff" ? "GeoTIFF Lokal (20m)" : "Google Earth Engine"}
               />
+            )}
+
+            {/* Layer anomali kesehatan sawit (172k sel 30m dari CSV) */}
+            {activeLayer === "Kesehatan Sawit" && (
+              <TileLayer
+                key={`anomaly-${district}-${anomalyFilter}-${anomalyYearScope}-${classYear}`}
+                url={`${API_URL}/api/anomaly-tiles/{z}/{x}/{y}.png?district=${encodeURIComponent(
+                  district
+                )}&status=${anomalyFilter}${
+                  anomalyYearScope === "selected" ? `&year=${classYear}` : ""
+                }`}
+                opacity={opacity}
+                maxZoom={MAX_ZOOM}
+                maxNativeZoom={MAX_ZOOM}
+                attribution="Deteksi Anomali NDVI & NBR (30m)"
+              />
+            )}
+
+            <AnomalyClickInspector
+              enabled={activeLayer === "Kesehatan Sawit"}
+              district={district}
+              onSelectCell={setSelectedCell}
+            />
+
+            {activeLayer === "Kesehatan Sawit" && selectedCell && (
+              <Popup
+                position={[selectedCell.latitude, selectedCell.longitude]}
+                eventHandlers={{ remove: () => setSelectedCell(null) }}
+              >
+                <div className="anomaly-popup">
+                  <strong>{selectedCell.cellId}</strong>
+                  <div>
+                    <span>NDVI:</span> <b>{selectedCell.ndviStatus}</b> ({selectedCell.ndviTglDrop})
+                  </div>
+                  <div>
+                    <span>NBR:</span> <b>{selectedCell.nbrStatus}</b> ({selectedCell.nbrTglDrop})
+                  </div>
+                  <div>
+                    <span>Worst Drop:</span> NDVI {selectedCell.ndviWorstDrop} · NBR{" "}
+                    {selectedCell.nbrWorstDrop}
+                  </div>
+                  <div>
+                    <span>Rasio Diri:</span> NDVI {selectedCell.ndviRasioDiri}x · NBR{" "}
+                    {selectedCell.nbrRasioDiri}x
+                  </div>
+                  <div>
+                    <span>Observasi:</span> {selectedCell.nObsRawNdvi} raw /{" "}
+                    {selectedCell.nObsGapfillNdvi} gapfill
+                  </div>
+                </div>
+              </Popup>
             )}
 
             {/* Batas interaktif 16 kecamatan (Bisa diklik & hover tooltip) */}
             <GeoJSON
-              key={`geojson-${district}`}
+              key={`geojson-${district}-${activeLayer === "Kesehatan Sawit"}`}
               data={districtsGeoJson}
+              interactive={activeLayer !== "Kesehatan Sawit"}
               style={(feature) => {
                 const isSelected = feature?.properties?.NAME_3 === district;
                 return {
@@ -392,13 +470,10 @@ export default function MapPanel({
               key={item}
               type="button"
               className={activeLayer === item ? "selected" : ""}
-              disabled={item === "Kesehatan Sawit"}
-              title={
-                item === "Kesehatan Sawit"
-                  ? "Layer belum tersedia dari backend"
-                  : ""
-              }
-              onClick={() => setActiveLayer(item)}
+              onClick={() => {
+                setActiveLayer(item);
+                if (item !== "Kesehatan Sawit") setSelectedCell(null);
+              }}
             >
               {item}
             </button>
@@ -431,7 +506,89 @@ export default function MapPanel({
 
           {!legendMinimized && (
             <div className="map-legend-body">
-              {activeLayer === "Deteksi Sawit" || activeLayer === "Frekuensi 2015–2025" ? (
+              {activeLayer === "Kesehatan Sawit" ? (
+                <>
+                  <span>
+                    <i className="legend-dot anomaly-both" />
+                    Rusak (NDVI & NBR)
+                  </span>
+                  <span>
+                    <i className="legend-dot anomaly-one" />
+                    Rusak (Salah Satu)
+                  </span>
+                  <span>
+                    <i className="legend-dot anomaly-borderline" />
+                    Perlu Cek / Borderline
+                  </span>
+                  <span>
+                    <i className="legend-dot anomaly-cloud" />
+                    Gangguan Awan
+                  </span>
+                  {anomalyFilter === "all" && (
+                    <span>
+                      <i className="legend-dot healthy" />
+                      Normal
+                    </span>
+                  )}
+
+                  <hr />
+
+                  <div className="legend-filter-group">
+                    <small>Tampilkan Sel:</small>
+                    <div className="legend-pill-row">
+                      <button
+                        type="button"
+                        className={`legend-pill ${anomalyFilter === "all" ? "active" : ""}`}
+                        onClick={() => setAnomalyFilter("all")}
+                      >
+                        Semua (172k)
+                      </button>
+                      <button
+                        type="button"
+                        className={`legend-pill ${anomalyFilter === "rusak" ? "active" : ""}`}
+                        onClick={() => setAnomalyFilter("rusak")}
+                      >
+                        Anomali Saja
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="legend-filter-group">
+                    <small>Tahun Drop:</small>
+                    <div className="legend-pill-row">
+                      <button
+                        type="button"
+                        className={`legend-pill ${anomalyYearScope === "all" ? "active" : ""}`}
+                        onClick={() => setAnomalyYearScope("all")}
+                      >
+                        Semua
+                      </button>
+                      <button
+                        type="button"
+                        className={`legend-pill ${anomalyYearScope === "selected" ? "active" : ""}`}
+                        onClick={() => setAnomalyYearScope("selected")}
+                      >
+                        {classYear}
+                      </button>
+                    </div>
+                  </div>
+
+                  <hr />
+
+                  <label className="map-opacity">
+                    Transparansi
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={Math.round(opacity * 100)}
+                      onChange={(e) =>
+                        setOpacity(Number(e.target.value) / 100)
+                      }
+                    />
+                  </label>
+                </>
+              ) : activeLayer === "Deteksi Sawit" || activeLayer === "Frekuensi 2015–2025" ? (
                 <>
                   <span>
                     <i className="legend-dot healthy" />
