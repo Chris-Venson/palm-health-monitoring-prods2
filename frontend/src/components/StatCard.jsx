@@ -1,4 +1,4 @@
-export default function StatCard({ icon: Icon, label, value, note, tone = "green" }) {
+export default function StatCard({ icon: Icon, label, value, note, delta, tone = "green" }) {
   return (
     <article className="stat-card">
       <div className={`stat-icon ${tone}`}>
@@ -8,6 +8,11 @@ export default function StatCard({ icon: Icon, label, value, note, tone = "green
         <span>{label}</span>
         <strong>{value}</strong>
         <small className={tone === "red" ? "text-red" : ""}>{note}</small>
+        {delta && (
+          <small className={`delta-badge ${delta.isPositive ? "positive" : "negative"}`}>
+            {delta.text}
+          </small>
+        )}
       </div>
     </article>
   );

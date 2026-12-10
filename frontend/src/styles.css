@@ -44,6 +44,9 @@ button { cursor: pointer; }
 .stat-copy strong { font-size: 17px; line-height: 1.2; white-space: nowrap; }
 .stat-copy small { color: #4b8950; font-size: 9px; }
 .stat-copy small.text-red { color: #dc716a; }
+.stat-copy small.delta-badge, .delta-badge { font-size: 9px; font-weight: 600; display: inline-block; margin-top: 2px; }
+.stat-copy small.delta-badge.positive, .delta-badge.positive { color: #238b45; }
+.stat-copy small.delta-badge.negative, .delta-badge.negative { color: #cb181d; }
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 14px; }
 .map-panel { min-width: 0; background: white; border: 1px solid #e5ece6; border-radius: 15px; padding: 10px; }
 .map-art { height: 490px; position: relative; overflow: hidden; border-radius: 10px; background: #234d2d; isolation: isolate; }
@@ -67,8 +70,54 @@ button { cursor: pointer; }
 .map-layer-tabs b { font-size: 10px; padding: 0 6px; }
 .map-layer-tabs button { border: 0; background: transparent; padding: 7px 9px; font-size: 9px; border-radius: 6px; color: #46554a; }
 .map-layer-tabs button.selected { background: #47834b; color: white; }
-.map-legend { position: absolute; z-index: 3; top: 12px; right: 12px; width: 145px; padding: 11px; border-radius: 9px; background: white; display: grid; gap: 9px; font-size: 9px; box-shadow: 0 2px 8px #10251022; }
-.map-legend strong { font-size: 11px; }
+.map-legend {
+  position: absolute;
+  z-index: 1200;
+  top: 12px;
+  right: 12px;
+  width: 155px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: white;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 9px;
+  box-shadow: 0 2px 8px #10251022;
+  transition: all 0.2s ease;
+}
+.map-legend.minimized {
+  width: auto;
+  min-width: 92px;
+  padding: 7px 10px;
+}
+.map-legend-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  user-select: none;
+}
+.map-legend-header strong {
+  font-size: 11px;
+}
+.legend-toggle-btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #485c4c;
+  cursor: pointer;
+}
+.legend-toggle-btn:hover {
+  color: #213d25;
+}
+.map-legend-body {
+  display: grid;
+  gap: 8px;
+}
 .map-legend span { display: flex; align-items: center; gap: 7px; }
 .legend-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
 .healthy { background: #69bd57; }.sick { background: #e36c5e; }.unknown { background: #b9c0ba; }
@@ -94,6 +143,7 @@ select { width: 100%; background: #fbfcfb; border: 1px solid #e5ebe6; border-rad
 .detail-metrics { border-top: 1px solid #edf0ed; }
 .detail-metrics div { display: flex; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid #edf0ed; font-size: 9px; }
 .detail-metrics span { color: #657268; }.detail-metrics b { font-size: 9px; }
+.detail-metric-value { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .filter-row { display: grid; grid-template-columns: 1fr 1fr 1fr 1.25fr; gap: 10px; margin-bottom: 12px; }
 .filter-box { background: white; border: 1px solid #e5ece6; border-radius: 10px; padding: 10px; display: grid; gap: 7px; font-size: 8px; color: #7c897f; font-weight: 700; }
 .filter-box select { padding: 8px; }
@@ -254,4 +304,184 @@ select { width: 100%; background: #fbfcfb; border: 1px solid #e5ebe6; border-rad
 }
 .map-tooltip::before {
   border-top-color: rgba(23, 37, 26, 0.92) !important;
+}
+
+/* ===== FULLSCREEN MAP ===== */
+.map-art:fullscreen,
+.map-art.is-fullscreen {
+  width: 100vw !important;
+  height: 100vh !important;
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  border-radius: 0 !important;
+}
+
+/* ===== YEAR SLIDER / TIMELINE CONTROL ===== */
+.map-year-control {
+  position: absolute;
+  z-index: 1200;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: white;
+  padding: 8px 14px;
+  border-radius: 11px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 310px;
+  max-width: calc(100% - 30px);
+  user-select: none;
+}
+
+.year-control-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #2d3e31;
+}
+
+.year-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.year-title strong {
+  color: #3b7b41;
+  font-size: 12px;
+}
+
+.year-loading-pill {
+  font-size: 9px;
+  background: #edf6ef;
+  color: #3c7d42;
+  padding: 2px 7px;
+  border-radius: 10px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.year-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.year-endpoint {
+  font-size: 9px;
+  font-weight: 700;
+  color: #7a887d;
+}
+
+.year-slider-input {
+  flex: 1;
+  accent-color: #3b7b41;
+  cursor: pointer;
+  height: 5px;
+  margin: 0;
+}
+
+.year-buttons {
+  display: flex;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.year-btn {
+  flex: 1;
+  border: 0;
+  background: #f4f7f4;
+  color: #556658;
+  font-size: 9px;
+  font-weight: 600;
+  padding: 3px 0;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.year-btn:hover {
+  background: #e2ede3;
+  color: #244428;
+}
+
+.year-btn.active {
+  background: #3b7b41;
+  color: white;
+  font-weight: 700;
+}
+
+.year-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.year-group.with-divider {
+  padding-top: 6px;
+  border-top: 1px solid #e7eee8;
+}
+
+.legend-dot.anomaly-both { background: #d73027; }
+.legend-dot.anomaly-one { background: #fc8d59; }
+.legend-dot.anomaly-borderline { background: #facc15; }
+.legend-dot.anomaly-cloud { background: #94a3b8; }
+
+.legend-filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.legend-filter-group small {
+  font-size: 9px;
+  color: #657268;
+  font-weight: 600;
+}
+
+.legend-pill-row {
+  display: flex;
+  gap: 4px;
+}
+
+.legend-pill {
+  flex: 1;
+  border: 1px solid #dce5dd;
+  background: #f6f9f6;
+  color: #4f5f53;
+  font-size: 9px;
+  font-weight: 600;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.legend-pill.active {
+  background: #3b7b41;
+  border-color: #3b7b41;
+  color: white;
+}
+
+.anomaly-popup {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #263529;
+  min-width: 195px;
+}
+
+.anomaly-popup strong {
+  display: block;
+  margin-bottom: 4px;
+  color: #1f4f24;
+}
+
+.anomaly-popup span {
+  color: #647368;
 }

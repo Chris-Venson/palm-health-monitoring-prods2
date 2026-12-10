@@ -6,8 +6,8 @@ import MapPanel from "../components/MapPanel";
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 const DISTRICTS = [
-  "Rambah Hilir",
   "Semua Kecamatan",
+  "Rambah Hilir",
   "Bangun Purba",
   "Bonai Darussalam",
   "Kabun",
@@ -35,7 +35,31 @@ function formatPct(value) {
   return value.toLocaleString("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 2 }) + "%";
 }
 
-function HealthDetails({ selectedDistrict, onSelectDistrict, data, loading, error }) {
+function buildDelta(deltaHa, deltaPct, year) {
+  if (deltaHa === undefined || deltaHa === null) return null;
+  const isPositive = deltaHa >= 0;
+  const sign = isPositive ? "+" : "-";
+  const arrow = isPositive ? "▲" : "▼";
+  const haText = Math.abs(deltaHa).toLocaleString("id-ID", { maximumFractionDigits: 1 });
+  const pctText = Math.abs(deltaPct ?? 0).toLocaleString("id-ID", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 2,
+  });
+  return {
+    isPositive,
+    text: `${arrow} ${sign}${haText} Ha (${sign}${pctText}%) vs ${year - 1}`,
+  };
+}
+
+function HealthDetails({
+  selectedDistrict,
+  onSelectDistrict,
+  data,
+  sawitDelta,
+  nonSawitDelta,
+  loading,
+  error,
+}) {
   const sawitDeg = data ? (data.sawitPct / 100) * 360 : 0;
   const nonSawitDeg = data ? ((data.sawitPct + data.nonSawitPct) / 100) * 360 : 0;
   const donutStyle = data
@@ -110,11 +134,25 @@ function HealthDetails({ selectedDistrict, onSelectDistrict, data, loading, erro
           <div className="detail-metrics">
             <div>
               <span>Luas Sawit</span>
-              <b>{formatHa(data.sawitHa)}</b>
+              <span className="detail-metric-value">
+                <b>{formatHa(data.sawitHa)}</b>
+                {sawitDelta && (
+                  <small className={`delta-badge ${sawitDelta.isPositive ? "positive" : "negative"}`}>
+                    {sawitDelta.text}
+                  </small>
+                )}
+              </span>
             </div>
             <div>
               <span>Luas Non-Sawit</span>
-              <b>{formatHa(data.nonSawitHa)}</b>
+              <span className="detail-metric-value">
+                <b>{formatHa(data.nonSawitHa)}</b>
+                {nonSawitDelta && (
+                  <small className={`delta-badge ${nonSawitDelta.isPositive ? "positive" : "negative"}`}>
+                    {nonSawitDelta.text}
+                  </small>
+                )}
+              </span>
             </div>
             <div>
               <span>Luas Total Wilayah</span>
@@ -135,6 +173,7 @@ function HealthDetails({ selectedDistrict, onSelectDistrict, data, loading, erro
 
 export default function Dashboard() {
   const [selectedDistrict, setSelectedDistrict] = useState("Rambah Hilir");
+  const [selectedClassYear, setSelectedClassYear] = useState(2025);
   const [statsData, setStatsData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -144,7 +183,9 @@ export default function Dashboard() {
     setLoading(true);
     setError(null);
 
-    fetch(`${API_URL}/api/statistics?district=${encodeURIComponent(selectedDistrict)}`)
+    fetch(
+      `${API_URL}/api/statistics?district=${encodeURIComponent(selectedDistrict)}&year=${selectedClassYear}`
+    )
       .then((res) => {
         if (!res.ok) {
           throw new Error("Gagal mengambil data statistik");
@@ -167,7 +208,14 @@ export default function Dashboard() {
     return () => {
       isCancelled = true;
     };
-  }, [selectedDistrict]);
+  }, [selectedDistrict, selectedClassYear]);
+
+  const sawitDelta = statsData
+    ? buildDelta(statsData.sawitDeltaHa, statsData.sawitDeltaPct, selectedClassYear)
+    : null;
+  const nonSawitDelta = statsData
+    ? buildDelta(statsData.nonSawitDeltaHa, statsData.nonSawitDeltaPct, selectedClassYear)
+    : null;
 
   const cards = [
     {
@@ -182,6 +230,7 @@ export default function Dashboard() {
       label: "Sawit",
       value: statsData ? formatHa(statsData.sawitHa) : "...",
       note: statsData ? `${formatPct(statsData.sawitPct)} dari total` : "Menghitung...",
+      delta: sawitDelta,
       tone: "green",
     },
     {
@@ -189,6 +238,7 @@ export default function Dashboard() {
       label: "Non-Sawit",
       value: statsData ? formatHa(statsData.nonSawitHa) : "...",
       note: statsData ? `${formatPct(statsData.nonSawitPct)} dari total` : "Menghitung...",
+      delta: nonSawitDelta,
       tone: "red",
     },
     {
@@ -217,11 +267,15 @@ export default function Dashboard() {
         <MapPanel
           district={selectedDistrict}
           onSelectDistrict={setSelectedDistrict}
+          classYear={selectedClassYear}
+          onClassYearChange={setSelectedClassYear}
         />
         <HealthDetails
           selectedDistrict={selectedDistrict}
           onSelectDistrict={setSelectedDistrict}
           data={statsData}
+          sawitDelta={sawitDelta}
+          nonSawitDelta={nonSawitDelta}
           loading={loading}
           error={error}
         />
