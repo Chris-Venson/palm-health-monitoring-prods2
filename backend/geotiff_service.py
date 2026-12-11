@@ -20,6 +20,9 @@ DISTRICTS_GEOJSON = BASE_DIR.parent / "frontend" / "src" / "data" / "rokan_hulu_
 
 GEOTIFF_FILES: dict[str, Path] = {
     "Rambah Hilir": GEOTIFF_DIR / "sawit_combined_rambah_hilir_2018_2025.tif",
+    "Bangun Purba": GEOTIFF_DIR / "sawit_combined_bangun_purba_2018_2025.tif",
+    "Bonai Darussalam": GEOTIFF_DIR / "sawit_combined_bonai_darussalam_2018_2025.tif",
+    "Kabun": GEOTIFF_DIR / "sawit_combined_kabun_2018_2025.tif",
 }
 
 # Exact 12-color red -> green palette matching GEE sawit_year_count
