@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+
 import ee
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +20,26 @@ except ImportError:
 # 1. INITIALIZE GOOGLE EARTH ENGINE
 # ==========================================
 
-PROJECT_ID = "proyek-ds-488707"
+def load_dotenv(path: Path) -> None:
+    """Baca KEY=VALUE dari file .env ke os.environ (tanpa menimpa variabel yang sudah ada)."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+# Project Google Cloud untuk login/kuota Earth Engine
+PROJECT_ID = os.getenv("GEE_PROJECT_ID", "proyek-ds-488707")
+# Lokasi aset klasifikasi sawit (raster count & annual per kecamatan)
+ASSET_ROOT = os.getenv("GEE_ASSET_ROOT", "projects/proyek-ds-488707/assets").rstrip("/")
+# Batas administrasi GADM level 3
+GADM_COLLECTION = os.getenv("GEE_GADM_ASSET", f"{ASSET_ROOT}/gadm41_IDN_3")
 
 ee.Initialize(project=PROJECT_ID)
 
@@ -36,24 +58,21 @@ app.add_middleware(
 # 2. ASSETS & COORDINATE LOOKUP
 # ==========================================
 
-GADM_COLLECTION = "projects/proyek-ds-488707/assets/gadm41_IDN_3"
 
 DISTRICT_SAWIT_ASSETS = {
-    "Rambah Hilir": "projects/proyek-ds-488707/assets/sawit_classification_count_2015_2025",
-    "Bangun Purba": "projects/proyek-ds-488707/assets/sawit_count_bangun_purba_2015_2025",
-    "Bonai Darussalam": "projects/proyek-ds-488707/assets/sawit_count_bonai_darussalam_2015_2025",
-    "Kabun": "projects/proyek-ds-488707/assets/sawit_count_kabun_2015_2025",
+    "Rambah Hilir": f"{ASSET_ROOT}/sawit_classification_count_2015_2025",
+    "Bangun Purba": f"{ASSET_ROOT}/sawit_count_bangun_purba_2015_2025",
+    "Bonai Darussalam": f"{ASSET_ROOT}/sawit_count_bonai_darussalam_2015_2025",
+    "Kabun": f"{ASSET_ROOT}/sawit_count_kabun_2015_2025",
 }
 
 DISTRICT_ANNUAL_ASSETS = {
-    "Rambah Hilir": "projects/proyek-ds-488707/assets/sawit_annual_rambah_hilir_2018_2025",
-    "Bangun Purba": "projects/proyek-ds-488707/assets/sawit_annual_bangun_purba_2018_2025",
-    "Bonai Darussalam": "projects/proyek-ds-488707/assets/sawit_annual_bonai_darussalam_2018_2025",
+    "Rambah Hilir": f"{ASSET_ROOT}/sawit_annual_rambah_hilir_2018_2025",
+    "Bangun Purba": f"{ASSET_ROOT}/sawit_annual_bangun_purba_2018_2025",
+    "Bonai Darussalam": f"{ASSET_ROOT}/sawit_annual_bonai_darussalam_2018_2025",
 }
 
-default_sawit_count = ee.Image(
-    "projects/proyek-ds-488707/assets/sawit_classification_count_2015_2025"
-)
+default_sawit_count = ee.Image(f"{ASSET_ROOT}/sawit_classification_count_2015_2025")
 
 
 def get_district_boundary(norm_name: str) -> ee.FeatureCollection:
@@ -194,7 +213,7 @@ def create_boundary_image(feature_collection, width=5):
 @lru_cache(maxsize=1)
 def get_all_boundaries_tile_url():
     all_districts = (
-        ee.FeatureCollection("projects/proyek-ds-488707/assets/gadm41_IDN_3")
+        ee.FeatureCollection(GADM_COLLECTION)
         .filter(ee.Filter.eq("NAME_2", "Rokan Hulu"))
     )
     # Increase width to 2 or 3 for thicker outlines
