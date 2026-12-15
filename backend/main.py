@@ -12,6 +12,7 @@ try:
     from backend.anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
     from backend.geotiff_service import (
         available_districts,
+        data_version,
         build_statistics,
         district_area_ha,
         get_district_geometry,
@@ -23,6 +24,7 @@ except ImportError:
     from anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
     from geotiff_service import (
         available_districts,
+        data_version,
         build_statistics,
         district_area_ha,
         get_district_geometry,
@@ -84,6 +86,7 @@ app.add_middleware(
 # ==========================================
 
 ALL_DISTRICTS = "Semua Kecamatan"
+HEALTH_DISTRICTS = ["Rambah Hilir"]
 
 # Centroids for all 16 kecamatan in Rokan Hulu
 DISTRICT_CENTERS = {
@@ -232,7 +235,9 @@ def get_map_layers(
 
     has_classification = get_geotiff_dataset(norm_name) is not None
     encoded_dist = quote(norm_name)
-    tile_base = f"{base_url}api/classification-tiles/{{z}}/{{x}}/{{y}}.png?district={encoded_dist}"
+    tile_base = (
+        f"{base_url}api/classification-tiles/{{z}}/{{x}}/{{y}}.png?district={encoded_dist}&v={data_version()}"
+    )
 
     return {
         "allBoundaries": None,
@@ -240,6 +245,9 @@ def get_map_layers(
         "sawitCount": f"{tile_base}&mode=count" if has_classification else None,
         "sawitAnnual": f"{tile_base}&mode=annual&year={class_year}" if has_classification else None,
         "classificationAvailable": has_classification,
+        # Data kesehatan (deret waktu NDVI/NBR per grid) baru diekstrak untuk Rambah Hilir
+        "healthAvailable": norm_name in HEALTH_DISTRICTS or norm_name == ALL_DISTRICTS,
+        "healthDistricts": HEALTH_DISTRICTS,
         "availableDistricts": available_districts(),
         "satellite": get_satellite_url(norm_name, citra_year),
         "source": "geotiff",
@@ -314,7 +322,7 @@ def classification_tiles(
     return Response(
         content=png_bytes,
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": "no-store" if png_bytes == EMPTY_TILE_PNG else "public, max-age=3600"},
     )
 
 

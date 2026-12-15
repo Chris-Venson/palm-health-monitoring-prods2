@@ -205,7 +205,9 @@ _STORES: dict[str, TimeSeriesStore] = {}
 
 def get_timeseries_store(district_name: str) -> TimeSeriesStore | None:
     norm = district_name.strip()
-    if norm == "Semua Kecamatan":
+    # Data kesehatan bersifat spasial (lat/lon) dan baru ada untuk Rambah Hilir:
+    # kecamatan lain memakai dataset yang sama supaya grid Rambah Hilir tetap tampil/bisa diklik.
+    if norm not in STORE_FILES:
         norm = "Rambah Hilir"
     paths = STORE_FILES.get(norm)
     if not paths or not all(p.exists() for p in paths):

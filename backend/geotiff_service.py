@@ -32,6 +32,17 @@ def district_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
 
 
+def data_version() -> str:
+    """Penanda versi data raster (nama, ukuran, waktu ubah) untuk memutus cache tile di browser."""
+    import hashlib
+
+    h = hashlib.sha1()
+    for key, path in sorted(discover_geotiff_files().items()):
+        st = path.stat()
+        h.update(f"{key}:{st.st_size}:{int(st.st_mtime)}".encode())
+    return h.hexdigest()[:8]
+
+
 def discover_geotiff_files() -> dict[str, Path]:
     files: dict[str, Path] = {}
     if GEOTIFF_DIR.exists():

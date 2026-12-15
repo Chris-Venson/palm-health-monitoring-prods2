@@ -561,7 +561,14 @@ export default function MapPanel({
 
                   <hr />
 
-                  <span className="legend-hint">Klik grid untuk melihat grafik & statistiknya</span>
+                  {layers && !layers.healthAvailable ? (
+                    <span className="legend-warning">
+                      Data kesehatan {district} belum tersedia. Saat ini baru ada untuk{" "}
+                      {(layers.healthDistricts || []).join(", ")}.
+                    </span>
+                  ) : (
+                    <span className="legend-hint">Klik grid untuk melihat grafik & statistiknya</span>
+                  )}
 
                   <div className="legend-filter-group">
                     <small>Tampilkan Sel:</small>

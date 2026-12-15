@@ -341,8 +341,9 @@ _DATASET_CACHE: dict[str, AnomalyDataset] = {}
 
 def get_anomaly_dataset(district_name: str) -> AnomalyDataset | None:
     norm = district_name.strip()
-    if norm == "Semua Kecamatan":
-        # Currently Rambah Hilir is the available anomaly dataset
+    # Data kesehatan bersifat spasial (lat/lon) dan baru ada untuk Rambah Hilir:
+    # kecamatan lain memakai dataset yang sama supaya grid Rambah Hilir tetap tampil/bisa diklik.
+    if norm not in ANOMALY_FILES:
         norm = "Rambah Hilir"
 
     path = ANOMALY_FILES.get(norm)

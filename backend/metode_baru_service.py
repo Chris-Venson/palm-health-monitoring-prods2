@@ -245,7 +245,9 @@ _CACHE: dict[str, MetodeBaruDataset] = {}
 
 def get_metode_baru_dataset(district_name: str) -> MetodeBaruDataset | None:
     norm = district_name.strip()
-    if norm == "Semua Kecamatan":
+    # Data kesehatan bersifat spasial (lat/lon) dan baru ada untuk Rambah Hilir:
+    # kecamatan lain memakai dataset yang sama supaya grid Rambah Hilir tetap tampil/bisa diklik.
+    if norm not in METODE_BARU_FILES:
         norm = "Rambah Hilir"
     path = METODE_BARU_FILES.get(norm)
     if not path or not path.exists():
