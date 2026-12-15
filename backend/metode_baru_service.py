@@ -227,6 +227,7 @@ class MetodeBaruDataset:
         ndvi_txt, nbr_txt = self.event_text[idx]
         return {
             "method": "baru",
+            "row": idx,
             "cellId": self.cell_ids[idx],
             "longitude": best[_LON],
             "latitude": best[_LAT],

@@ -167,6 +167,18 @@ def _classify_row(row: dict[str, str]) -> int:
     return CAT_NORMAL
 
 
+def _to_float(value: str | None) -> float | None:
+    try:
+        return float(value) if value not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def _to_int(value: str | None) -> int | None:
+    f = _to_float(value)
+    return int(f) if f is not None else None
+
+
 def _extract_years(row: dict[str, str]) -> tuple[int, int]:
     ndvi_tgl = row.get("ndvi_tgl_drop", "")
     nbr_tgl = row.get("nbr_tgl_drop", "")
@@ -235,6 +247,21 @@ class AnomalyDataset:
                         "nObsGapfillNdvi": int(row["n_obs_gapfill_ndvi"]),
                         "rusakNdviDanNbr": row["rusak_ndvi_dan_nbr"] == "True",
                         "rusakSalahSatu": row["rusak_salah_satu"] == "True",
+                        "detail": {
+                            ix: {
+                                "tStar": _to_int(row.get(f"{ix}_t_star")),
+                                "tglDrop": row.get(f"{ix}_tgl_drop", ""),
+                                "status": row.get(f"{ix}_status", ""),
+                                "worstDrop": _to_float(row.get(f"{ix}_worst_drop")),
+                                "medDropDiri": _to_float(row.get(f"{ix}_med_drop_self")),
+                                "selisihDiri": _to_float(row.get(f"{ix}_selisih_diri")),
+                                "rasioDiri": _to_float(row.get(f"{ix}_rasio_diri")),
+                                "medDropGlobalT": _to_float(row.get(f"{ix}_med_drop_global_t")),
+                                "selisihGlobal": _to_float(row.get(f"{ix}_selisih_global")),
+                                "rasioGlobal": _to_float(row.get(f"{ix}_rasio_global")),
+                            }
+                            for ix in ("ndvi", "nbr")
+                        },
                     }
                 )
 
@@ -304,6 +331,9 @@ class AnomalyDataset:
                         best_idx = idx
 
         return self.rows_meta[best_idx] if best_idx >= 0 else None
+
+    def cell_by_row(self, idx: int) -> dict[str, Any] | None:
+        return self.rows_meta[idx] if 0 <= idx < len(self.rows_meta) else None
 
 
 _DATASET_CACHE: dict[str, AnomalyDataset] = {}

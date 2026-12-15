@@ -18,6 +18,7 @@ try:
         get_geotiff_dataset,
     )
     from backend.metode_baru_service import get_metode_baru_dataset
+    from backend.timeseries_service import get_timeseries_store
 except ImportError:
     from anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
     from geotiff_service import (
@@ -28,6 +29,7 @@ except ImportError:
         get_geotiff_dataset,
     )
     from metode_baru_service import get_metode_baru_dataset
+    from timeseries_service import get_timeseries_store
 
 logger = logging.getLogger("palm-health")
 
@@ -400,3 +402,37 @@ def anomaly_summary(
     if dataset is None:
         return {"available": False, "district": district}
     return {"available": True, "district": district, **dataset.summary}
+
+
+@app.get("/api/cell-detail")
+def cell_detail(
+    lat: float = Query(...),
+    lon: float = Query(...),
+    district: str = Query("Rambah Hilir"),
+    min_depth: float = Query(0.0, ge=0.0, le=1.0),
+):
+    """Detail satu grid 30 m: deret waktu NDVI/NBR, kejadian drop (metode baru) dan angka metode lama."""
+    baru = get_metode_baru_dataset(district)
+    cell = baru.find_nearest_cell(lat, lon, min_depth=min_depth) if baru else None
+    if cell is None:
+        return {"found": False}
+
+    row = cell["row"]
+    store = get_timeseries_store(district)
+    timeseries = store.analyse(row) if store else None
+
+    lama_ds = get_anomaly_dataset(district)
+    lama = lama_ds.cell_by_row(row) if lama_ds else None
+    if lama is not None and lama["cellId"] != cell["cellId"]:
+        lama = None  # urutan baris berbeda: jangan tampilkan angka yang salah sel
+
+    return {
+        "found": True,
+        "cellId": cell["cellId"],
+        "latitude": cell["latitude"],
+        "longitude": cell["longitude"],
+        "metodeBaru": cell,
+        "metodeLama": lama,
+        "timeseries": timeseries,
+        "timeseriesAvailable": timeseries is not None,
+    }

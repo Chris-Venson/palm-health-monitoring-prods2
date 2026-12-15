@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   MapContainer,
   TileLayer,
   GeoJSON,
-  Popup,
+  Rectangle,
   useMap,
   useMapEvents,
 } from "react-leaflet";
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import "leaflet/dist/leaflet.css";
 import districtsGeoJson from "../data/rokan_hulu_districts.json";
+import CellDetailPanel from "./CellDetailPanel";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
@@ -139,70 +141,26 @@ function MapFlyTo({ district }) {
   return null;
 }
 
-const KATEGORI_LABEL = {
-  DATAR: "Datar",
-  MAKIN_TURUN: "Makin turun",
-  DATA_KURANG: "Data kurang",
-  NAIK_LAGI: "Naik lagi",
-};
+const HALF_CELL_DEG = 0.000135; // setengah lebar grid 30 m
 
-function formatAngka(value, digits = 2) {
-  if (value === null || value === undefined) return "–";
-  return value.toFixed(digits).replace(".", ",");
-}
-
-function KejadianList({ label, tahun, kejadian, minDepth = 0 }) {
-  return (
-    <div className="anomaly-events">
-      <div>
-        <span>{label}:</span>{" "}
-        <b>{tahun.length ? `rusak ${tahun.join(", ")}` : "tidak ada kejadian lolos"}</b>
-      </div>
-      {kejadian.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Mulai</th>
-              <th>Hasil cek</th>
-              <th>Kedalaman</th>
-              <th>R</th>
-            </tr>
-          </thead>
-          <tbody>
-            {kejadian.map((ev) => (
-              <tr
-                key={`${label}-${ev.tglAwal}`}
-                className={ev.lolos && ev.kedalaman >= minDepth ? "lolos" : "tersaring"}
-              >
-                <td>{ev.tglAwal}</td>
-                <td>{KATEGORI_LABEL[ev.kategori] || ev.kategori}</td>
-                <td>{formatAngka(ev.kedalaman)}</td>
-                <td>{formatAngka(ev.R)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  );
-}
-
-function AnomalyClickInspector({ enabled, district, method, minDepth, onSelectCell }) {
+function CellClickInspector({ district, minDepth, onLoading, onResult }) {
   useMapEvents({
     click: async (e) => {
-      if (!enabled) return;
       const { lat, lng } = e.latlng;
+      onLoading(true);
       try {
         const res = await fetch(
-          `${API_URL}/api/anomaly-cell?lat=${lat}&lon=${lng}&district=${encodeURIComponent(
+          `${API_URL}/api/cell-detail?lat=${lat}&lon=${lng}&district=${encodeURIComponent(
             district
-          )}&method=${method}&min_depth=${minDepth}`
+          )}&min_depth=${minDepth}`
         );
-        if (!res.ok) return;
+        if (!res.ok) throw new Error("Gagal mengambil detail grid dari backend.");
         const data = await res.json();
-        onSelectCell(data.found ? data : null);
-      } catch {
-        onSelectCell(null);
+        onResult(data.found ? data : null, null);
+      } catch (err) {
+        onResult(null, err.message);
+      } finally {
+        onLoading(false);
       }
     },
   });
@@ -238,7 +196,9 @@ export default function MapPanel({
   const [anomalyYearScope, setAnomalyYearScope] = useState("all");
   const [anomalyMethod, setAnomalyMethod] = useState("baru");
   const [anomalyMinDepth, setAnomalyMinDepth] = useState(0);
-  const [selectedCell, setSelectedCell] = useState(null);
+  const [cellDetail, setCellDetail] = useState(null);
+  const [cellLoading, setCellLoading] = useState(false);
+  const [cellError, setCellError] = useState("");
 
   const mapArtRef = useRef(null);
   const yearControlRef = useRef(null);
@@ -402,66 +362,27 @@ export default function MapPanel({
               />
             )}
 
-            <AnomalyClickInspector
-              enabled={activeLayer === "Kesehatan Sawit"}
+            <CellClickInspector
               district={district}
-              method={anomalyMethod}
               minDepth={anomalyMinDepth}
-              onSelectCell={setSelectedCell}
+              onLoading={setCellLoading}
+              onResult={(data, err) => {
+                setCellError(err || "");
+                if (data) setCellDetail(data);
+              }}
             />
 
-            {activeLayer === "Kesehatan Sawit" && selectedCell && (
-              <Popup
-                position={[selectedCell.latitude, selectedCell.longitude]}
-                autoPanPaddingTopLeft={[16, 72]}
-                autoPanPaddingBottomRight={[240, 16]}
-                eventHandlers={{ remove: () => setSelectedCell(null) }}
-              >
-                {selectedCell.method === "baru" ? (
-                  <div className="anomaly-popup anomaly-popup-wide">
-                    <strong>{selectedCell.cellId}</strong>
-                    <small className="anomaly-popup-note">
-                      Metode baru · kejadian tahap 1 dan hasil cek 30 hari
-                      {selectedCell.minDepth > 0 ? " · rusak hanya jika kedalaman ≥ 0,2" : ""}
-                    </small>
-                    <KejadianList
-                      label="NDVI"
-                      tahun={selectedCell.ndviTahunRusak}
-                      kejadian={selectedCell.ndviKejadian}
-                      minDepth={selectedCell.minDepth}
-                    />
-                    <KejadianList
-                      label="NBR"
-                      tahun={selectedCell.nbrTahunRusak}
-                      kejadian={selectedCell.nbrKejadian}
-                      minDepth={selectedCell.minDepth}
-                    />
-                  </div>
-                ) : (
-                <div className="anomaly-popup">
-                  <strong>{selectedCell.cellId}</strong>
-                  <div>
-                    <span>NDVI:</span> <b>{selectedCell.ndviStatus}</b> ({selectedCell.ndviTglDrop})
-                  </div>
-                  <div>
-                    <span>NBR:</span> <b>{selectedCell.nbrStatus}</b> ({selectedCell.nbrTglDrop})
-                  </div>
-                  <div>
-                    <span>Worst Drop:</span> NDVI {selectedCell.ndviWorstDrop} · NBR{" "}
-                    {selectedCell.nbrWorstDrop}
-                  </div>
-                  <div>
-                    <span>Rasio Diri:</span> NDVI {selectedCell.ndviRasioDiri}x · NBR{" "}
-                    {selectedCell.nbrRasioDiri}x
-                  </div>
-                  <div>
-                    <span>Observasi:</span> {selectedCell.nObsRawNdvi} raw /{" "}
-                    {selectedCell.nObsGapfillNdvi} gapfill
-                  </div>
-                </div>
-                )}
-              </Popup>
+            {cellDetail && (
+              <Rectangle
+                bounds={[
+                  [cellDetail.latitude - HALF_CELL_DEG, cellDetail.longitude - HALF_CELL_DEG],
+                  [cellDetail.latitude + HALF_CELL_DEG, cellDetail.longitude + HALF_CELL_DEG],
+                ]}
+                pathOptions={{ color: "#facc15", weight: 3, fill: false }}
+                interactive={false}
+              />
             )}
+
 
             {/* Batas interaktif 16 kecamatan (Bisa diklik & hover tooltip) */}
             <GeoJSON
@@ -548,10 +469,7 @@ export default function MapPanel({
               key={item}
               type="button"
               className={activeLayer === item ? "selected" : ""}
-              onClick={() => {
-                setActiveLayer(item);
-                if (item !== "Kesehatan Sawit") setSelectedCell(null);
-              }}
+              onClick={() => setActiveLayer(item)}
             >
               {item}
             </button>
@@ -592,10 +510,7 @@ export default function MapPanel({
                       <button
                         type="button"
                         className={`legend-pill ${anomalyMethod === "lama" ? "active" : ""}`}
-                        onClick={() => {
-                          setAnomalyMethod("lama");
-                          setSelectedCell(null);
-                        }}
+                        onClick={() => setAnomalyMethod("lama")}
                         title="Max drop per piksel (t*)"
                       >
                         Lama
@@ -603,10 +518,7 @@ export default function MapPanel({
                       <button
                         type="button"
                         className={`legend-pill ${anomalyMethod === "baru" ? "active" : ""}`}
-                        onClick={() => {
-                          setAnomalyMethod("baru");
-                          setSelectedCell(null);
-                        }}
+                        onClick={() => setAnomalyMethod("baru")}
                         title="Drop vs median drop global + cek 30 hari setelah drop"
                       >
                         Baru
@@ -649,6 +561,8 @@ export default function MapPanel({
                   )}
 
                   <hr />
+
+                  <span className="legend-hint">Klik grid untuk melihat grafik & statistiknya</span>
 
                   <div className="legend-filter-group">
                     <small>Tampilkan Sel:</small>
@@ -833,6 +747,15 @@ export default function MapPanel({
         </div>
 
         <div className="map-place-label">{district}</div>
+
+        {cellLoading && <div className="map-cell-status">Memuat grafik grid...</div>}
+        {!cellLoading && cellError && <div className="map-cell-status error">{cellError}</div>}
+
+        {cellDetail &&
+          createPortal(
+            <CellDetailPanel detail={cellDetail} onClose={() => setCellDetail(null)} />,
+            (isFullscreen && document.fullscreenElement) || document.body
+          )}
 
         <div className="map-credit">
           {citraYear === 2025

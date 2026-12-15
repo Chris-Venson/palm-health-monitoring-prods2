@@ -27,3 +27,6 @@ service-account*.json
 # Operating system
 .DS_Store
 Thumbs.db
+
+# Deret waktu per grid (besar, dibangun dengan backend/tools/build_timeseries_store.py)
+backend/data/timeseries/

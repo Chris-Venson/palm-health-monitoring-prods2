@@ -21,3 +21,8 @@ Layer Kesehatan Sawit punya 2 metode (pilih di legenda):
 
 Data metode baru dibangun dari hasil analisis metode baru (butuh pandas, cukup sekali):
 python backend/tools/build_metode_baru_dataset.py "<folder data METODE_BARU_DROP_VS_MEDIAN_DROP_GLOBAL>"
+
+Grafik & statistik per grid (klik grid di peta):
+butuh data deret waktu di backend/data/timeseries/ (~290 MB, tidak ikut git). Bangun sekali dengan:
+python backend/tools/build_timeseries_store.py "<folder METODE_DOSEN_5HARI_GAPFILL10_SG_MEDIAN/data>" "<folder METODE_BARU_DROP_VS_MEDIAN_DROP_GLOBAL/data>"
+Tanpa data itu peta tetap jalan, panel grid hanya menampilkan pesan data belum ada.
