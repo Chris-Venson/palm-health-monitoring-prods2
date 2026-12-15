@@ -338,7 +338,8 @@ class MosaicDataset:
         return build_statistics(ALL_DISTRICTS, self.datasets, year, district_area_ha(ALL_DISTRICTS))
 
 
-_GEOTIFF_CACHE: dict[str, GeoTiffDistrictDataset] = {}
+# kunci -> (waktu ubah file, dataset); file yang diganti saat server jalan otomatis dimuat ulang
+_GEOTIFF_CACHE: dict[str, tuple[float, GeoTiffDistrictDataset]] = {}
 
 
 def _district_display_name(key: str) -> str:
@@ -369,6 +370,8 @@ def get_geotiff_dataset(name: str) -> GeoTiffDistrictDataset | MosaicDataset | N
     tif_path = files.get(key)
     if tif_path is None:
         return None
-    if key not in _GEOTIFF_CACHE:
-        _GEOTIFF_CACHE[key] = GeoTiffDistrictDataset(_district_display_name(key), tif_path)
-    return _GEOTIFF_CACHE[key]
+    mtime = tif_path.stat().st_mtime
+    cached = _GEOTIFF_CACHE.get(key)
+    if cached is None or cached[0] != mtime:
+        _GEOTIFF_CACHE[key] = (mtime, GeoTiffDistrictDataset(_district_display_name(key), tif_path))
+    return _GEOTIFF_CACHE[key][1]
