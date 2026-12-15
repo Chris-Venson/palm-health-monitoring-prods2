@@ -14,3 +14,10 @@ Di cmd frontend:
 npm run dev
 
 Buka http://localhost:5173/
+
+Layer Kesehatan Sawit punya 2 metode (pilih di legenda):
+- Lama : max drop per piksel (data/hasil_median_murni_delanggu_172k.csv)
+- Baru : drop vs median drop global + cek 30 hari setelah drop (data/metode_baru_rambah_hilir_172k.csv.gz)
+
+Data metode baru dibangun dari hasil analisis metode baru (butuh pandas, cukup sekali):
+python backend/tools/build_metode_baru_dataset.py "<folder data METODE_BARU_DROP_VS_MEDIAN_DROP_GLOBAL>"

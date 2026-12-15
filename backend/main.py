@@ -7,9 +7,11 @@ from urllib.parse import quote
 try:
     from backend.anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
     from backend.geotiff_service import get_geotiff_dataset
+    from backend.metode_baru_service import get_metode_baru_dataset
 except ImportError:
     from anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
     from geotiff_service import get_geotiff_dataset
+    from metode_baru_service import get_metode_baru_dataset
 
 # ==========================================
 # 1. INITIALIZE GOOGLE EARTH ENGINE
@@ -476,7 +478,22 @@ def anomaly_tiles(
     district: str = Query("Rambah Hilir"),
     status: str = Query("all"),
     year: int | None = Query(None, ge=2018, le=2026),
+    method: str = Query("lama", pattern="^(lama|baru)$"),
+    min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
+    if method == "baru":
+        dataset = get_metode_baru_dataset(district)
+        if dataset is None:
+            return Response(content=EMPTY_TILE_PNG, media_type="image/png")
+        png_bytes = dataset.render_tile(
+            z, x, y, status_filter=status, year_filter=year, min_depth=min_depth
+        )
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
     dataset = get_anomaly_dataset(district)
     if dataset is None:
         return Response(content=EMPTY_TILE_PNG, media_type="image/png")
@@ -494,7 +511,14 @@ def anomaly_cell(
     lat: float = Query(...),
     lon: float = Query(...),
     district: str = Query("Rambah Hilir"),
+    method: str = Query("lama", pattern="^(lama|baru)$"),
+    min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
+    if method == "baru":
+        dataset = get_metode_baru_dataset(district)
+        cell = dataset.find_nearest_cell(lat, lon, min_depth=min_depth) if dataset else None
+        return {"found": True, **cell} if cell else {"found": False}
+
     dataset = get_anomaly_dataset(district)
     if dataset is None:
         return {"found": False}
@@ -506,7 +530,17 @@ def anomaly_cell(
 
 
 @app.get("/api/anomaly-summary")
-def anomaly_summary(district: str = Query("Rambah Hilir")):
+def anomaly_summary(
+    district: str = Query("Rambah Hilir"),
+    method: str = Query("lama", pattern="^(lama|baru)$"),
+    min_depth: float = Query(0.0, ge=0.0, le=1.0),
+):
+    if method == "baru":
+        dataset = get_metode_baru_dataset(district)
+        if dataset is None:
+            return {"available": False, "district": district}
+        return {"available": True, "district": district, **dataset.summary(min_depth)}
+
     dataset = get_anomaly_dataset(district)
     if dataset is None:
         return {"available": False, "district": district}

@@ -4,7 +4,7 @@ import struct
 import zlib
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 ANOMALY_FILES = {
@@ -55,6 +55,102 @@ def encode_rgba_png(width: int, height: int, rgba: bytearray) -> bytes:
 
 
 EMPTY_TILE_PNG = encode_rgba_png(1, 1, bytearray([0, 0, 0, 0]))
+
+
+def render_category_tile(
+    buckets: dict[tuple[int, int], list[tuple]],
+    bounds: tuple[float, float, float, float],
+    z: int,
+    x: int,
+    y: int,
+    category_fn: Callable[[tuple], int],
+) -> bytes:
+    """Rasterize 30m cells into a 256x256 PNG tile.
+
+    Each bucket entry is a tuple that starts with (lon, lat, ...). ``category_fn`` returns the
+    category for a cell, or -1 to skip it. The highest category wins when cells share a pixel.
+    """
+    min_lon, max_lon, min_lat, max_lat = bounds
+    n = 1 << z
+    tile_min_lon = x / n * 360.0 - 180.0
+    tile_max_lon = (x + 1) / n * 360.0 - 180.0
+    tile_max_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n))))
+    tile_min_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (y + 1) / n))))
+
+    if (
+        tile_max_lon < min_lon - HALF_CELL_DEG
+        or tile_min_lon > max_lon + HALF_CELL_DEG
+        or tile_max_lat < min_lat - HALF_CELL_DEG
+        or tile_min_lat > max_lat + HALF_CELL_DEG
+    ):
+        return EMPTY_TILE_PNG
+
+    bx0 = math.floor((tile_min_lon - HALF_CELL_DEG) / BUCKET_SIZE)
+    bx1 = math.floor((tile_max_lon + HALF_CELL_DEG) / BUCKET_SIZE)
+    by0 = math.floor((tile_min_lat - HALF_CELL_DEG) / BUCKET_SIZE)
+    by1 = math.floor((tile_max_lat + HALF_CELL_DEG) / BUCKET_SIZE)
+
+    # Track highest-priority category per pixel (-1 = empty)
+    grid = [-1] * (256 * 256)
+    has_pixels = False
+    scale = n * 256.0
+    origin_px = x * 256.0
+    origin_py = y * 256.0
+    draw_rect = z >= 14
+
+    for bx in range(bx0, bx1 + 1):
+        for by in range(by0, by1 + 1):
+            cells = buckets.get((bx, by))
+            if not cells:
+                continue
+
+            for cell in cells:
+                cat = category_fn(cell)
+                if cat < 0:
+                    continue
+                lon, lat = cell[0], cell[1]
+
+                if draw_rect:
+                    px0 = max(0, int(((lon - HALF_CELL_DEG + 180.0) / 360.0) * scale - origin_px))
+                    px1 = min(255, int(((lon + HALF_CELL_DEG + 180.0) / 360.0) * scale - origin_px))
+                    sin0 = math.sin(math.radians(lat + HALF_CELL_DEG))
+                    sin1 = math.sin(math.radians(lat - HALF_CELL_DEG))
+                    py0 = max(0, int((0.5 - math.log((1.0 + sin0) / (1.0 - sin0)) / (4.0 * math.pi)) * scale - origin_py))
+                    py1 = min(255, int((0.5 - math.log((1.0 + sin1) / (1.0 - sin1)) / (4.0 * math.pi)) * scale - origin_py))
+                    for py in range(py0, py1 + 1):
+                        row_offset = py * 256
+                        for px in range(px0, px1 + 1):
+                            idx = row_offset + px
+                            if cat > grid[idx]:
+                                grid[idx] = cat
+                                has_pixels = True
+                else:
+                    px = int(((lon + 180.0) / 360.0) * scale - origin_px)
+                    if px < 0 or px >= 256:
+                        continue
+                    sin_lat = math.sin(math.radians(lat))
+                    py = int((0.5 - math.log((1.0 + sin_lat) / (1.0 - sin_lat)) / (4.0 * math.pi)) * scale - origin_py)
+                    if py < 0 or py >= 256:
+                        continue
+                    idx = py * 256 + px
+                    if cat > grid[idx]:
+                        grid[idx] = cat
+                        has_pixels = True
+
+    if not has_pixels:
+        return EMPTY_TILE_PNG
+
+    rgba = bytearray(256 * 256 * 4)
+    for i, cat in enumerate(grid):
+        if cat >= 0:
+            r, g, b, a = CATEGORY_RGBA[cat]
+            p = i * 4
+            rgba[p] = r
+            rgba[p + 1] = g
+            rgba[p + 2] = b
+            rgba[p + 3] = a
+
+    return encode_rgba_png(256, 256, rgba)
 
 
 def _classify_row(row: dict[str, str]) -> int:
@@ -178,86 +274,17 @@ class AnomalyDataset:
         }
 
     def render_tile(self, z: int, x: int, y: int, status_filter: str = "all", year_filter: int | None = None) -> bytes:
-        n = 1 << z
-        tile_min_lon = x / n * 360.0 - 180.0
-        tile_max_lon = (x + 1) / n * 360.0 - 180.0
-        tile_max_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n))))
-        tile_min_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (y + 1) / n))))
+        def category(cell: tuple) -> int:
+            _, _, cat, y_ndvi, y_nbr, _ = cell
+            if status_filter == "rusak" and cat < CAT_BORDERLINE:
+                return -1
+            if year_filter is not None and y_ndvi != year_filter and y_nbr != year_filter:
+                return -1
+            return cat
 
-        if (
-            tile_max_lon < self.min_lon - HALF_CELL_DEG
-            or tile_min_lon > self.max_lon + HALF_CELL_DEG
-            or tile_max_lat < self.min_lat - HALF_CELL_DEG
-            or tile_min_lat > self.max_lat + HALF_CELL_DEG
-        ):
-            return EMPTY_TILE_PNG
-
-        bx0 = math.floor((tile_min_lon - HALF_CELL_DEG) / BUCKET_SIZE)
-        bx1 = math.floor((tile_max_lon + HALF_CELL_DEG) / BUCKET_SIZE)
-        by0 = math.floor((tile_min_lat - HALF_CELL_DEG) / BUCKET_SIZE)
-        by1 = math.floor((tile_max_lat + HALF_CELL_DEG) / BUCKET_SIZE)
-
-        # Track highest-priority category per pixel (-1 = empty)
-        grid = [-1] * (256 * 256)
-        has_pixels = False
-        scale = n * 256.0
-        origin_px = x * 256.0
-        origin_py = y * 256.0
-        draw_rect = z >= 14
-
-        for bx in range(bx0, bx1 + 1):
-            for by in range(by0, by1 + 1):
-                cells = self.buckets.get((bx, by))
-                if not cells:
-                    continue
-
-                for lon, lat, cat, y_ndvi, y_nbr, _ in cells:
-                    if status_filter == "rusak" and cat < CAT_BORDERLINE:
-                        continue
-                    if year_filter is not None and y_ndvi != year_filter and y_nbr != year_filter:
-                        continue
-
-                    if draw_rect:
-                        px0 = max(0, int(((lon - HALF_CELL_DEG + 180.0) / 360.0) * scale - origin_px))
-                        px1 = min(255, int(((lon + HALF_CELL_DEG + 180.0) / 360.0) * scale - origin_px))
-                        sin0 = math.sin(math.radians(lat + HALF_CELL_DEG))
-                        sin1 = math.sin(math.radians(lat - HALF_CELL_DEG))
-                        py0 = max(0, int((0.5 - math.log((1.0 + sin0) / (1.0 - sin0)) / (4.0 * math.pi)) * scale - origin_py))
-                        py1 = min(255, int((0.5 - math.log((1.0 + sin1) / (1.0 - sin1)) / (4.0 * math.pi)) * scale - origin_py))
-                        for py in range(py0, py1 + 1):
-                            row_offset = py * 256
-                            for px in range(px0, px1 + 1):
-                                idx = row_offset + px
-                                if cat > grid[idx]:
-                                    grid[idx] = cat
-                                    has_pixels = True
-                    else:
-                        px = int(((lon + 180.0) / 360.0) * scale - origin_px)
-                        if px < 0 or px >= 256:
-                            continue
-                        sin_lat = math.sin(math.radians(lat))
-                        py = int((0.5 - math.log((1.0 + sin_lat) / (1.0 - sin_lat)) / (4.0 * math.pi)) * scale - origin_py)
-                        if py < 0 or py >= 256:
-                            continue
-                        idx = py * 256 + px
-                        if cat > grid[idx]:
-                            grid[idx] = cat
-                            has_pixels = True
-
-        if not has_pixels:
-            return EMPTY_TILE_PNG
-
-        rgba = bytearray(256 * 256 * 4)
-        for i, cat in enumerate(grid):
-            if cat >= 0:
-                r, g, b, a = CATEGORY_RGBA[cat]
-                p = i * 4
-                rgba[p] = r
-                rgba[p + 1] = g
-                rgba[p + 2] = b
-                rgba[p + 3] = a
-
-        return encode_rgba_png(256, 256, rgba)
+        return render_category_tile(
+            self.buckets, (self.min_lon, self.max_lon, self.min_lat, self.max_lat), z, x, y, category
+        )
 
     def find_nearest_cell(self, lat: float, lon: float, max_dist_deg: float = 0.0005) -> dict[str, Any] | None:
         bx = math.floor(lon / BUCKET_SIZE)

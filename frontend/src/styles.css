@@ -485,3 +485,49 @@ select { width: 100%; background: #fbfcfb; border: 1px solid #e5ebe6; border-rad
 .anomaly-popup span {
   color: #647368;
 }
+
+.anomaly-popup-wide {
+  min-width: 290px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.anomaly-popup-note {
+  display: block;
+  font-size: 10px;
+  color: #647368;
+  margin-bottom: 6px;
+}
+
+.anomaly-events {
+  margin-top: 6px;
+}
+
+.anomaly-events table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 3px;
+  font-size: 10px;
+}
+
+.anomaly-events th {
+  text-align: left;
+  font-weight: 600;
+  color: #647368;
+  border-bottom: 1px solid #e3ebe4;
+  padding: 2px 4px 2px 0;
+}
+
+.anomaly-events td {
+  padding: 2px 4px 2px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.anomaly-events tr.lolos td {
+  color: #b3261e;
+  font-weight: 600;
+}
+
+.anomaly-events tr.tersaring td {
+  color: #8a958c;
+}

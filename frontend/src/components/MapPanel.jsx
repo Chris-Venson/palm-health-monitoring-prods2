@@ -139,14 +139,64 @@ function MapFlyTo({ district }) {
   return null;
 }
 
-function AnomalyClickInspector({ enabled, district, onSelectCell }) {
+const KATEGORI_LABEL = {
+  DATAR: "Datar",
+  MAKIN_TURUN: "Makin turun",
+  DATA_KURANG: "Data kurang",
+  NAIK_LAGI: "Naik lagi",
+};
+
+function formatAngka(value, digits = 2) {
+  if (value === null || value === undefined) return "–";
+  return value.toFixed(digits).replace(".", ",");
+}
+
+function KejadianList({ label, tahun, kejadian, minDepth = 0 }) {
+  return (
+    <div className="anomaly-events">
+      <div>
+        <span>{label}:</span>{" "}
+        <b>{tahun.length ? `rusak ${tahun.join(", ")}` : "tidak ada kejadian lolos"}</b>
+      </div>
+      {kejadian.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Mulai</th>
+              <th>Hasil cek</th>
+              <th>Kedalaman</th>
+              <th>R</th>
+            </tr>
+          </thead>
+          <tbody>
+            {kejadian.map((ev) => (
+              <tr
+                key={`${label}-${ev.tglAwal}`}
+                className={ev.lolos && ev.kedalaman >= minDepth ? "lolos" : "tersaring"}
+              >
+                <td>{ev.tglAwal}</td>
+                <td>{KATEGORI_LABEL[ev.kategori] || ev.kategori}</td>
+                <td>{formatAngka(ev.kedalaman)}</td>
+                <td>{formatAngka(ev.R)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function AnomalyClickInspector({ enabled, district, method, minDepth, onSelectCell }) {
   useMapEvents({
     click: async (e) => {
       if (!enabled) return;
       const { lat, lng } = e.latlng;
       try {
         const res = await fetch(
-          `${API_URL}/api/anomaly-cell?lat=${lat}&lon=${lng}&district=${encodeURIComponent(district)}`
+          `${API_URL}/api/anomaly-cell?lat=${lat}&lon=${lng}&district=${encodeURIComponent(
+            district
+          )}&method=${method}&min_depth=${minDepth}`
         );
         if (!res.ok) return;
         const data = await res.json();
@@ -186,6 +236,8 @@ export default function MapPanel({
   const [legendMinimized, setLegendMinimized] = useState(false);
   const [anomalyFilter, setAnomalyFilter] = useState("all");
   const [anomalyYearScope, setAnomalyYearScope] = useState("all");
+  const [anomalyMethod, setAnomalyMethod] = useState("baru");
+  const [anomalyMinDepth, setAnomalyMinDepth] = useState(0);
   const [selectedCell, setSelectedCell] = useState(null);
 
   const mapArtRef = useRef(null);
@@ -337,30 +389,59 @@ export default function MapPanel({
             {/* Layer anomali kesehatan sawit (172k sel 30m dari CSV) */}
             {activeLayer === "Kesehatan Sawit" && (
               <TileLayer
-                key={`anomaly-${district}-${anomalyFilter}-${anomalyYearScope}-${classYear}`}
+                key={`anomaly-${district}-${anomalyMethod}-${anomalyMinDepth}-${anomalyFilter}-${anomalyYearScope}-${classYear}`}
                 url={`${API_URL}/api/anomaly-tiles/{z}/{x}/{y}.png?district=${encodeURIComponent(
                   district
-                )}&status=${anomalyFilter}${
-                  anomalyYearScope === "selected" ? `&year=${classYear}` : ""
-                }`}
+                )}&status=${anomalyFilter}&method=${anomalyMethod}${
+                  anomalyMethod === "baru" ? `&min_depth=${anomalyMinDepth}` : ""
+                }${anomalyYearScope === "selected" ? `&year=${classYear}` : ""}`}
                 opacity={opacity}
                 maxZoom={MAX_ZOOM}
                 maxNativeZoom={MAX_ZOOM}
-                attribution="Deteksi Anomali NDVI & NBR (30m)"
+                attribution={
+                  anomalyMethod === "baru"
+                    ? "Metode baru: drop vs median drop global (30m)"
+                    : "Deteksi Anomali NDVI & NBR (30m)"
+                }
               />
             )}
 
             <AnomalyClickInspector
               enabled={activeLayer === "Kesehatan Sawit"}
               district={district}
+              method={anomalyMethod}
+              minDepth={anomalyMinDepth}
               onSelectCell={setSelectedCell}
             />
 
             {activeLayer === "Kesehatan Sawit" && selectedCell && (
               <Popup
                 position={[selectedCell.latitude, selectedCell.longitude]}
+                autoPanPaddingTopLeft={[16, 72]}
+                autoPanPaddingBottomRight={[240, 16]}
                 eventHandlers={{ remove: () => setSelectedCell(null) }}
               >
+                {selectedCell.method === "baru" ? (
+                  <div className="anomaly-popup anomaly-popup-wide">
+                    <strong>{selectedCell.cellId}</strong>
+                    <small className="anomaly-popup-note">
+                      Metode baru · kejadian tahap 1 dan hasil cek 30 hari
+                      {selectedCell.minDepth > 0 ? " · rusak hanya jika kedalaman ≥ 0,2" : ""}
+                    </small>
+                    <KejadianList
+                      label="NDVI"
+                      tahun={selectedCell.ndviTahunRusak}
+                      kejadian={selectedCell.ndviKejadian}
+                      minDepth={selectedCell.minDepth}
+                    />
+                    <KejadianList
+                      label="NBR"
+                      tahun={selectedCell.nbrTahunRusak}
+                      kejadian={selectedCell.nbrKejadian}
+                      minDepth={selectedCell.minDepth}
+                    />
+                  </div>
+                ) : (
                 <div className="anomaly-popup">
                   <strong>{selectedCell.cellId}</strong>
                   <div>
@@ -382,6 +463,7 @@ export default function MapPanel({
                     {selectedCell.nObsGapfillNdvi} gapfill
                   </div>
                 </div>
+                )}
               </Popup>
             )}
 
@@ -508,6 +590,36 @@ export default function MapPanel({
             <div className="map-legend-body">
               {activeLayer === "Kesehatan Sawit" ? (
                 <>
+                  <div className="legend-filter-group">
+                    <small>Metode:</small>
+                    <div className="legend-pill-row">
+                      <button
+                        type="button"
+                        className={`legend-pill ${anomalyMethod === "lama" ? "active" : ""}`}
+                        onClick={() => {
+                          setAnomalyMethod("lama");
+                          setSelectedCell(null);
+                        }}
+                        title="Max drop per piksel (t*)"
+                      >
+                        Lama
+                      </button>
+                      <button
+                        type="button"
+                        className={`legend-pill ${anomalyMethod === "baru" ? "active" : ""}`}
+                        onClick={() => {
+                          setAnomalyMethod("baru");
+                          setSelectedCell(null);
+                        }}
+                        title="Drop vs median drop global + cek 30 hari setelah drop"
+                      >
+                        Baru
+                      </button>
+                    </div>
+                  </div>
+
+                  <hr />
+
                   <span>
                     <i className="legend-dot anomaly-both" />
                     Rusak (NDVI & NBR)
@@ -516,14 +628,23 @@ export default function MapPanel({
                     <i className="legend-dot anomaly-one" />
                     Rusak (Salah Satu)
                   </span>
-                  <span>
-                    <i className="legend-dot anomaly-borderline" />
-                    Perlu Cek / Borderline
-                  </span>
-                  <span>
-                    <i className="legend-dot anomaly-cloud" />
-                    Gangguan Awan
-                  </span>
+                  {anomalyMethod === "baru" ? (
+                    <span>
+                      <i className="legend-dot anomaly-cloud" />
+                      {anomalyMinDepth > 0 ? "Drop tersaring (naik lagi / dangkal)" : "Drop tersaring (naik lagi)"}
+                    </span>
+                  ) : (
+                    <>
+                      <span>
+                        <i className="legend-dot anomaly-borderline" />
+                        Perlu Cek / Borderline
+                      </span>
+                      <span>
+                        <i className="legend-dot anomaly-cloud" />
+                        Gangguan Awan
+                      </span>
+                    </>
+                  )}
                   {anomalyFilter === "all" && (
                     <span>
                       <i className="legend-dot healthy" />
@@ -553,8 +674,30 @@ export default function MapPanel({
                     </div>
                   </div>
 
+                  {anomalyMethod === "baru" && (
+                    <div className="legend-filter-group">
+                      <small>Kedalaman Rusak:</small>
+                      <div className="legend-pill-row">
+                        <button
+                          type="button"
+                          className={`legend-pill ${anomalyMinDepth === 0 ? "active" : ""}`}
+                          onClick={() => setAnomalyMinDepth(0)}
+                        >
+                          Semua
+                        </button>
+                        <button
+                          type="button"
+                          className={`legend-pill ${anomalyMinDepth > 0 ? "active" : ""}`}
+                          onClick={() => setAnomalyMinDepth(0.2)}
+                        >
+                          ≥ 0,2
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="legend-filter-group">
-                    <small>Tahun Drop:</small>
+                    <small>{anomalyMethod === "baru" ? "Tahun Kejadian:" : "Tahun Drop:"}</small>
                     <div className="legend-pill-row">
                       <button
                         type="button"
