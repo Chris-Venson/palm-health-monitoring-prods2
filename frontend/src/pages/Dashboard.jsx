@@ -87,13 +87,13 @@ function HealthDetails({
       {loading && (
         <div style={{ padding: "30px 10px", textAlign: "center", color: "#617065", fontSize: "12px" }}>
           <Loader2 size={20} className="map-loader" style={{ margin: "0 auto 8px" }} />
-          <span>Menghitung statistik GEE...</span>
+          <span>Menghitung statistik...</span>
         </div>
       )}
 
       {!loading && error && (
         <div style={{ padding: "20px 10px", textAlign: "center", color: "#e16c60", fontSize: "11px" }}>
-          Gagal memuat statistik dari GEE.
+          Gagal memuat statistik dari backend.
         </div>
       )}
 
@@ -162,7 +162,7 @@ function HealthDetails({
 
           {!data.hasData && (
             <p style={{ marginTop: "12px", fontSize: "9px", color: "#8a968d", fontStyle: "italic" }}>
-              * Data klasifikasi GEE saat ini tersedia untuk Kecamatan Rambah Hilir.
+              * Data klasifikasi kecamatan ini belum tersedia. Yang tampil baru luas wilayah.
             </p>
           )}
         </>

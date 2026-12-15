@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,27 @@ BASE_DIR = Path(__file__).resolve().parent
 GEOTIFF_DIR = BASE_DIR / "data" / "geotiff"
 DISTRICTS_GEOJSON = BASE_DIR.parent / "frontend" / "src" / "data" / "rokan_hulu_districts.json"
 
-GEOTIFF_FILES: dict[str, Path] = {
-    "Rambah Hilir": GEOTIFF_DIR / "sawit_combined_rambah_hilir_2018_2025.tif",
-}
+# File raster klasifikasi per kecamatan, ditemukan otomatis dari nama file:
+#   data/geotiff/sawit_combined_<nama_kecamatan>_2018_2025.tif
+# Band: sawit_2018 ... sawit_2025 (1 = sawit, 0 = non-sawit, 255 = nodata) dan sawit_year_count.
+GEOTIFF_PATTERN = re.compile(r"^sawit_combined_(.+)_2018_2025\.tif$", re.IGNORECASE)
+ALL_DISTRICTS = "Semua Kecamatan"
+AREA_CRS = "EPSG:32647"  # UTM 47N, untuk menghitung luas poligon kecamatan
+
+
+def district_key(name: str) -> str:
+    """Kunci nama kecamatan yang tahan beda huruf besar/spasi ("Rokan Iv Koto" == "Rokan IV Koto")."""
+    return re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
+
+
+def discover_geotiff_files() -> dict[str, Path]:
+    files: dict[str, Path] = {}
+    if GEOTIFF_DIR.exists():
+        for path in sorted(GEOTIFF_DIR.glob("*.tif")):
+            match = GEOTIFF_PATTERN.match(path.name)
+            if match:
+                files[district_key(match.group(1))] = path
+    return files
 
 # Exact 12-color red -> green palette matching GEE sawit_year_count
 COUNT_PALETTE_HEX = [
@@ -60,6 +79,7 @@ _GEOJSON_CACHE: dict[str, dict[str, Any]] | None = None
 
 
 def _load_district_geometries() -> dict[str, dict[str, Any]]:
+    """Geometri kecamatan (EPSG:4326) dari GeoJSON frontend, dengan kunci district_key(nama)."""
     global _GEOJSON_CACHE
     if _GEOJSON_CACHE is not None:
         return _GEOJSON_CACHE
@@ -72,9 +92,54 @@ def _load_district_geometries() -> dict[str, dict[str, Any]]:
             name = feat.get("properties", {}).get("NAME_3")
             geom = feat.get("geometry")
             if name and geom:
-                geoms[name] = geom
+                geoms[district_key(name)] = geom
     _GEOJSON_CACHE = geoms
     return geoms
+
+
+def get_district_geometry(name: str) -> dict[str, Any] | None:
+    return _load_district_geometries().get(district_key(name))
+
+
+def _ring_area(ring: list) -> float:
+    area = 0.0
+    for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
+        area += x0 * y1 - x1 * y0
+    return abs(area) / 2.0
+
+
+def geometry_area_ha(geom_4326: dict[str, Any]) -> float:
+    """Luas poligon (ha) setelah diproyeksikan ke UTM 47N."""
+    geom = transform_geom("EPSG:4326", AREA_CRS, geom_4326)
+    polygons = geom["coordinates"] if geom["type"] == "MultiPolygon" else [geom["coordinates"]]
+    area_m2 = 0.0
+    for rings in polygons:
+        outer, *holes = [[tuple(pt[:2]) for pt in ring] for ring in rings]
+        area_m2 += _ring_area(outer) - sum(_ring_area(h) for h in holes)
+    return area_m2 / 10000.0
+
+
+def district_area_ha(name: str) -> float:
+    if district_key(name) == district_key(ALL_DISTRICTS):
+        return sum(geometry_area_ha(g) for g in _load_district_geometries().values())
+    geom = get_district_geometry(name)
+    return geometry_area_ha(geom) if geom else 0.0
+
+
+def _tile_bounds_lonlat(z: int, x: int, y: int) -> tuple[float, float, float, float]:
+    n = 1 << z
+    min_lon = x / n * 360.0 - 180.0
+    max_lon = (x + 1) / n * 360.0 - 180.0
+    max_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n))))
+    min_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (y + 1) / n))))
+    return min_lon, min_lat, max_lon, max_lat
+
+
+def _encode_classes(dst: np.ndarray, mode: str) -> bytes:
+    if not np.any(dst != 255):
+        return EMPTY_TILE_PNG
+    lut = COUNT_LUT if mode == "count" else ANNUAL_LUT
+    return encode_rgba_png(256, 256, bytearray(lut[dst].tobytes()))
 
 
 class GeoTiffDistrictDataset:
@@ -96,8 +161,7 @@ class GeoTiffDistrictDataset:
             self.bounds_4326 = transform_bounds(src.crs, "EPSG:4326", *src.bounds)
 
         # Clip to exact district polygon so bounding-box 0s outside ROI are masked
-        geoms = _load_district_geometries()
-        geom_4326 = geoms.get(district_name)
+        geom_4326 = get_district_geometry(district_name)
         if geom_4326 is not None:
             geom_src = transform_geom("EPSG:4326", self.crs, geom_4326)
             self.roi_mask = geometry_mask(
@@ -121,17 +185,13 @@ class GeoTiffDistrictDataset:
             return self.band_map.get(f"sawit_{year}")
         return None
 
-    def render_tile(self, z: int, x: int, y: int, mode: str = "annual", year: int = 2025) -> bytes:
+    def render_array(self, z: int, x: int, y: int, mode: str = "annual", year: int = 2025) -> np.ndarray | None:
+        """Kelas per piksel tile 256x256 (255 = kosong), atau None kalau tile di luar raster."""
         band_idx = self._get_band_index(mode, year)
         if band_idx is None:
-            return EMPTY_TILE_PNG
+            return None
 
-        n = 1 << z
-        tile_min_lon = x / n * 360.0 - 180.0
-        tile_max_lon = (x + 1) / n * 360.0 - 180.0
-        tile_max_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n))))
-        tile_min_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (y + 1) / n))))
-
+        tile_min_lon, tile_min_lat, tile_max_lon, tile_max_lat = _tile_bounds_lonlat(z, x, y)
         min_lon, min_lat, max_lon, max_lat = self.bounds_4326
         if (
             tile_max_lon < min_lon
@@ -139,9 +199,10 @@ class GeoTiffDistrictDataset:
             or tile_max_lat < min_lat
             or tile_min_lat > max_lat
         ):
-            return EMPTY_TILE_PNG
+            return None
 
         # Web Mercator (EPSG:3857) tile bounds in meters
+        n = 1 << z
         world_half = 20037508.342789244
         tile_size_m = (2.0 * world_half) / n
         left = -world_half + x * tile_size_m
@@ -162,81 +223,141 @@ class GeoTiffDistrictDataset:
             dst_nodata=255,
             resampling=Resampling.nearest,
         )
+        return dst
 
-        if not np.any(dst != 255):
-            return EMPTY_TILE_PNG
+    def render_tile(self, z: int, x: int, y: int, mode: str = "annual", year: int = 2025) -> bytes:
+        dst = self.render_array(z, x, y, mode=mode, year=year)
+        return EMPTY_TILE_PNG if dst is None else _encode_classes(dst, mode)
 
-        lut = COUNT_LUT if mode == "count" else ANNUAL_LUT
-        rgba = lut[dst]
-        return encode_rgba_png(256, 256, bytearray(rgba.tobytes()))
+    def class_areas(self, mode: str, year: int | None) -> tuple[float, float] | None:
+        """(luas sawit, luas non-sawit) dalam ha untuk tahun tertentu, None kalau band tidak ada."""
+        idx = self._get_band_index(mode, year)
+        if idx is None:
+            return None
+        band = self.data[idx]
+        if mode == "count":
+            sawit = np.count_nonzero((band >= 5) & (band != 255))
+            non_sawit = np.count_nonzero(band < 5)
+        else:
+            sawit = np.count_nonzero(band == 1)
+            non_sawit = np.count_nonzero(band == 0)
+        return float(sawit) * self.pixel_area_ha, float(non_sawit) * self.pixel_area_ha
 
     def calculate_statistics(self, year: int | None = None) -> dict[str, Any]:
-        annual_idx = self._get_band_index("annual", year) if year is not None else None
-        if annual_idx is not None:
-            band = self.data[annual_idx]
-            sawit_area = float(np.count_nonzero(band == 1)) * self.pixel_area_ha
-            non_sawit_area = float(np.count_nonzero(band == 0)) * self.pixel_area_ha
-            source = f"geotiff_annual_{year}"
-        else:
-            count_idx = self._get_band_index("count", None)
-            band = self.data[count_idx if count_idx is not None else 0]
-            sawit_area = float(np.count_nonzero((band >= 5) & (band != 255))) * self.pixel_area_ha
-            non_sawit_area = float(np.count_nonzero(band < 5)) * self.pixel_area_ha
-            source = "geotiff_count_2015_2025"
+        return build_statistics(self.district_name, [self], year, self.total_area_ha)
 
-        total_area = self.total_area_ha
-        classified_area = sawit_area + non_sawit_area
-        unidentified_area = max(0.0, total_area - classified_area)
 
-        sawit_pct = round((sawit_area / total_area * 100), 2) if total_area > 0 else 0.0
-        non_sawit_pct = round((non_sawit_area / total_area * 100), 2) if total_area > 0 else 0.0
-        unidentified_pct = round((unidentified_area / total_area * 100), 2) if total_area > 0 else 0.0
+def build_statistics(
+    district_name: str,
+    datasets: list["GeoTiffDistrictDataset"],
+    year: int | None,
+    total_area: float,
+) -> dict[str, Any]:
+    """Statistik luas sawit / non-sawit dari satu atau beberapa raster kecamatan."""
 
-        sawit_delta_ha = None
-        sawit_delta_pct = None
-        non_sawit_delta_ha = None
-        non_sawit_delta_pct = None
+    def areas(mode: str, yr: int | None) -> tuple[float, float] | None:
+        parts = [ds.class_areas(mode, yr) for ds in datasets]
+        parts = [p for p in parts if p is not None]
+        if not parts:
+            return None
+        return sum(p[0] for p in parts), sum(p[1] for p in parts)
 
-        if year is not None and year > 2018 and annual_idx is not None:
-            prev_idx = self._get_band_index("annual", year - 1)
-            if prev_idx is not None:
-                prev_band = self.data[prev_idx]
-                prev_sawit_area = float(np.count_nonzero(prev_band == 1)) * self.pixel_area_ha
-                prev_non_sawit_area = float(np.count_nonzero(prev_band == 0)) * self.pixel_area_ha
-                prev_sawit_pct = round((prev_sawit_area / total_area * 100), 2) if total_area > 0 else 0.0
-                prev_non_sawit_pct = round((prev_non_sawit_area / total_area * 100), 2) if total_area > 0 else 0.0
+    current = areas("annual", year) if year is not None else None
+    if current is not None:
+        source = f"geotiff_annual_{year}"
+    else:
+        current = areas("count", None) or (0.0, 0.0)
+        source = "geotiff_count_2015_2025" if datasets else "tidak_ada_data"
+    sawit_area, non_sawit_area = current
 
-                sawit_delta_ha = round(sawit_area - prev_sawit_area, 2)
-                sawit_delta_pct = round(sawit_pct - prev_sawit_pct, 2)
-                non_sawit_delta_ha = round(non_sawit_area - prev_non_sawit_area, 2)
-                non_sawit_delta_pct = round(non_sawit_pct - prev_non_sawit_pct, 2)
+    classified_area = sawit_area + non_sawit_area
+    unidentified_area = max(0.0, total_area - classified_area)
 
-        return {
-            "district": self.district_name,
-            "year": year,
-            "source": source,
-            "totalAreaHa": round(total_area, 2),
-            "sawitHa": round(sawit_area, 2),
-            "sawitPct": sawit_pct,
-            "sawitDeltaHa": sawit_delta_ha,
-            "sawitDeltaPct": sawit_delta_pct,
-            "nonSawitHa": round(non_sawit_area, 2),
-            "nonSawitPct": non_sawit_pct,
-            "nonSawitDeltaHa": non_sawit_delta_ha,
-            "nonSawitDeltaPct": non_sawit_delta_pct,
-            "unidentifiedHa": round(unidentified_area, 2),
-            "unidentifiedPct": unidentified_pct,
-            "hasData": classified_area > 100.0,
-        }
+    def pct(value: float) -> float:
+        return round((value / total_area * 100), 2) if total_area > 0 else 0.0
+
+    sawit_pct = pct(sawit_area)
+    non_sawit_pct = pct(non_sawit_area)
+
+    sawit_delta_ha = sawit_delta_pct = non_sawit_delta_ha = non_sawit_delta_pct = None
+    if year is not None and year > 2018 and source.startswith("geotiff_annual"):
+        prev = areas("annual", year - 1)
+        if prev is not None:
+            sawit_delta_ha = round(sawit_area - prev[0], 2)
+            sawit_delta_pct = round(sawit_pct - pct(prev[0]), 2)
+            non_sawit_delta_ha = round(non_sawit_area - prev[1], 2)
+            non_sawit_delta_pct = round(non_sawit_pct - pct(prev[1]), 2)
+
+    return {
+        "district": district_name,
+        "year": year,
+        "source": source,
+        "totalAreaHa": round(total_area, 2),
+        "sawitHa": round(sawit_area, 2),
+        "sawitPct": sawit_pct,
+        "sawitDeltaHa": sawit_delta_ha,
+        "sawitDeltaPct": sawit_delta_pct,
+        "nonSawitHa": round(non_sawit_area, 2),
+        "nonSawitPct": non_sawit_pct,
+        "nonSawitDeltaHa": non_sawit_delta_ha,
+        "nonSawitDeltaPct": non_sawit_delta_pct,
+        "unidentifiedHa": round(unidentified_area, 2),
+        "unidentifiedPct": pct(unidentified_area),
+        "hasData": classified_area > 100.0,
+        "availableDistricts": [ds.district_name for ds in datasets],
+    }
+
+
+class MosaicDataset:
+    """Gabungan raster semua kecamatan yang tersedia (untuk pilihan "Semua Kecamatan")."""
+
+    def __init__(self, datasets: list[GeoTiffDistrictDataset]):
+        self.datasets = datasets
+
+    def render_tile(self, z: int, x: int, y: int, mode: str = "annual", year: int = 2025) -> bytes:
+        out = np.full((256, 256), 255, dtype=np.uint8)
+        for ds in self.datasets:
+            dst = ds.render_array(z, x, y, mode=mode, year=year)
+            if dst is not None:
+                fill = (out == 255) & (dst != 255)
+                out[fill] = dst[fill]
+        return _encode_classes(out, mode)
+
+    def calculate_statistics(self, year: int | None = None) -> dict[str, Any]:
+        return build_statistics(ALL_DISTRICTS, self.datasets, year, district_area_ha(ALL_DISTRICTS))
 
 
 _GEOTIFF_CACHE: dict[str, GeoTiffDistrictDataset] = {}
 
 
-def get_geotiff_dataset(norm_name: str) -> GeoTiffDistrictDataset | None:
-    tif_path = GEOTIFF_FILES.get(norm_name)
-    if not tif_path or not tif_path.exists():
+def _district_display_name(key: str) -> str:
+    """Nama kecamatan seperti di GeoJSON (mis. "Pendalian IV Koto") untuk sebuah district_key."""
+    if DISTRICTS_GEOJSON.exists():
+        with DISTRICTS_GEOJSON.open(encoding="utf-8") as f:
+            for feat in json.load(f).get("features", []):
+                name = feat.get("properties", {}).get("NAME_3")
+                if name and district_key(name) == key:
+                    return name
+    return key.replace("_", " ").title()
+
+
+def available_districts() -> list[str]:
+    return [_district_display_name(key) for key in discover_geotiff_files()]
+
+
+def get_geotiff_dataset(name: str) -> GeoTiffDistrictDataset | MosaicDataset | None:
+    """Dataset raster lokal untuk satu kecamatan, atau mosaik untuk "Semua Kecamatan"."""
+    key = district_key(name)
+    files = discover_geotiff_files()
+
+    if key == district_key(ALL_DISTRICTS):
+        datasets = [get_geotiff_dataset(_district_display_name(k)) for k in files]
+        datasets = [d for d in datasets if isinstance(d, GeoTiffDistrictDataset)]
+        return MosaicDataset(datasets) if datasets else None
+
+    tif_path = files.get(key)
+    if tif_path is None:
         return None
-    if norm_name not in _GEOTIFF_CACHE:
-        _GEOTIFF_CACHE[norm_name] = GeoTiffDistrictDataset(norm_name, tif_path)
-    return _GEOTIFF_CACHE[norm_name]
+    if key not in _GEOTIFF_CACHE:
+        _GEOTIFF_CACHE[key] = GeoTiffDistrictDataset(_district_display_name(key), tif_path)
+    return _GEOTIFF_CACHE[key]

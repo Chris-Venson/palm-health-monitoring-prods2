@@ -1,23 +1,43 @@
+import logging
 import os
+import time
 from pathlib import Path
+from urllib.parse import quote
 
 import ee
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from functools import lru_cache
-from urllib.parse import quote
 
 try:
     from backend.anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
-    from backend.geotiff_service import get_geotiff_dataset
+    from backend.geotiff_service import (
+        available_districts,
+        build_statistics,
+        district_area_ha,
+        get_district_geometry,
+        get_geotiff_dataset,
+    )
     from backend.metode_baru_service import get_metode_baru_dataset
 except ImportError:
     from anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
-    from geotiff_service import get_geotiff_dataset
+    from geotiff_service import (
+        available_districts,
+        build_statistics,
+        district_area_ha,
+        get_district_geometry,
+        get_geotiff_dataset,
+    )
     from metode_baru_service import get_metode_baru_dataset
 
+logger = logging.getLogger("palm-health")
+
+# Pembagian kerja:
+# - Hasil klasifikasi sawit (tile + statistik) dirender LOKAL dari GeoTIFF di data/geotiff/.
+# - Google Earth Engine hanya dipakai untuk citra RGB Sentinel-2 historis (tahun < 2025).
+# - Batas kecamatan dari GeoJSON lokal (frontend/src/data/rokan_hulu_districts.json).
+
 # ==========================================
-# 1. INITIALIZE GOOGLE EARTH ENGINE
+# 1. KONFIGURASI & GOOGLE EARTH ENGINE (RGB HISTORIS)
 # ==========================================
 
 def load_dotenv(path: Path) -> None:
@@ -36,12 +56,15 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 # Project Google Cloud untuk login/kuota Earth Engine
 PROJECT_ID = os.getenv("GEE_PROJECT_ID", "proyek-ds-488707")
-# Lokasi aset klasifikasi sawit (raster count & annual per kecamatan)
-ASSET_ROOT = os.getenv("GEE_ASSET_ROOT", "projects/proyek-ds-488707/assets").rstrip("/")
-# Batas administrasi GADM level 3
-GADM_COLLECTION = os.getenv("GEE_GADM_ASSET", f"{ASSET_ROOT}/gadm41_IDN_3")
+# URL tile GEE (getMapId) kedaluwarsa; simpan paling lama segini (detik)
+SATELLITE_URL_TTL = int(os.getenv("GEE_TILE_URL_TTL", "3600"))
 
-ee.Initialize(project=PROJECT_ID)
+try:
+    ee.Initialize(project=PROJECT_ID)
+    GEE_READY = True
+except Exception as exc:  # backend tetap jalan tanpa GEE; hanya citra historis yang hilang
+    GEE_READY = False
+    logger.warning("Earth Engine tidak bisa diinisialisasi (%s). Citra RGB historis dimatikan.", exc)
 
 app = FastAPI(title="Palm Health Monitoring API")
 
@@ -55,66 +78,10 @@ app.add_middleware(
 
 
 # ==========================================
-# 2. ASSETS & COORDINATE LOOKUP
+# 2. KOORDINAT KECAMATAN
 # ==========================================
 
-
-DISTRICT_SAWIT_ASSETS = {
-    "Rambah Hilir": f"{ASSET_ROOT}/sawit_classification_count_2015_2025",
-    "Bangun Purba": f"{ASSET_ROOT}/sawit_count_bangun_purba_2015_2025",
-    "Bonai Darussalam": f"{ASSET_ROOT}/sawit_count_bonai_darussalam_2015_2025",
-    "Kabun": f"{ASSET_ROOT}/sawit_count_kabun_2015_2025",
-}
-
-DISTRICT_ANNUAL_ASSETS = {
-    "Rambah Hilir": f"{ASSET_ROOT}/sawit_annual_rambah_hilir_2018_2025",
-    "Bangun Purba": f"{ASSET_ROOT}/sawit_annual_bangun_purba_2018_2025",
-    "Bonai Darussalam": f"{ASSET_ROOT}/sawit_annual_bonai_darussalam_2018_2025",
-}
-
-default_sawit_count = ee.Image(f"{ASSET_ROOT}/sawit_classification_count_2015_2025")
-
-
-def get_district_boundary(norm_name: str) -> ee.FeatureCollection:
-    rokan_hulu = ee.FeatureCollection(GADM_COLLECTION).filter(
-        ee.Filter.eq("NAME_2", "Rokan Hulu")
-    )
-    if norm_name == "Semua Kecamatan":
-        return rokan_hulu
-    return rokan_hulu.filter(ee.Filter.eq("NAME_3", norm_name))
-
-
-def get_sawit_image(norm_name: str) -> ee.Image:
-    if norm_name in DISTRICT_SAWIT_ASSETS:
-        return ee.Image(DISTRICT_SAWIT_ASSETS[norm_name]).select("sawit_year_count")
-
-    if norm_name == "Semua Kecamatan":
-        clipped_images = [
-            ee.Image(asset_id)
-            .select("sawit_year_count")
-            .clip(get_district_boundary(dist_name).geometry())
-            for dist_name, asset_id in DISTRICT_SAWIT_ASSETS.items()
-        ]
-        return ee.ImageCollection(clipped_images).mosaic()
-
-    return default_sawit_count.select("sawit_year_count")
-
-
-def get_annual_sawit_image(norm_name: str, year: int) -> ee.Image | None:
-    band_name = f"sawit_{year}"
-    if norm_name in DISTRICT_ANNUAL_ASSETS:
-        return ee.Image(DISTRICT_ANNUAL_ASSETS[norm_name]).select(band_name)
-
-    if norm_name == "Semua Kecamatan" and DISTRICT_ANNUAL_ASSETS:
-        clipped_images = [
-            ee.Image(asset_id)
-            .select(band_name)
-            .clip(get_district_boundary(dist_name).geometry())
-            for dist_name, asset_id in DISTRICT_ANNUAL_ASSETS.items()
-        ]
-        return ee.ImageCollection(clipped_images).mosaic()
-
-    return None
+ALL_DISTRICTS = "Semua Kecamatan"
 
 # Centroids for all 16 kecamatan in Rokan Hulu
 DISTRICT_CENTERS = {
@@ -198,35 +165,55 @@ def create_satellite_image(target_roi, year: int = 2025):
     return image.select(["B4", "B3", "B2"])
 
 
-def create_boundary_image(feature_collection, width=5):
+# ==========================================
+# 4. CITRA RGB HISTORIS (GEE) DENGAN CACHE BERBATAS WAKTU
+# ==========================================
 
-    boundary_image = (
-        ee.Image()
-        .byte()
-        .paint(feature_collection, 1, width)
-        .selfMask()
-    )
-
-    return boundary_image
+_SATELLITE_CACHE: dict[tuple[str, int], tuple[float, str | None]] = {}
 
 
-@lru_cache(maxsize=1)
-def get_all_boundaries_tile_url():
-    all_districts = (
-        ee.FeatureCollection(GADM_COLLECTION)
-        .filter(ee.Filter.eq("NAME_2", "Rokan Hulu"))
-    )
-    # Increase width to 2 or 3 for thicker outlines
-    all_boundary_img = create_boundary_image(all_districts, width=3)
-    map_id = all_boundary_img.getMapId({"palette": ["FFFFFF"]})
-    return map_id["tile_fetcher"].url_format
+def district_roi(norm_name: str):
+    """Geometri kecamatan (atau seluruh kabupaten) dari GeoJSON lokal sebagai ee.Geometry."""
+    if norm_name == ALL_DISTRICTS:
+        try:
+            from backend.geotiff_service import _load_district_geometries
+        except ImportError:
+            from geotiff_service import _load_district_geometries
+        geoms = [ee.Geometry(g) for g in _load_district_geometries().values()]
+        return ee.FeatureCollection([ee.Feature(g) for g in geoms]).geometry()
+    geom = get_district_geometry(norm_name)
+    return ee.Geometry(geom) if geom else None
+
+
+def get_satellite_url(norm_name: str, year: int) -> str | None:
+    """URL tile komposit Sentinel-2 RGB untuk tahun < 2025, disimpan maks. SATELLITE_URL_TTL detik."""
+    if year >= 2025 or not GEE_READY:
+        return None
+
+    key = (norm_name, year)
+    cached = _SATELLITE_CACHE.get(key)
+    if cached and time.time() - cached[0] < SATELLITE_URL_TTL:
+        return cached[1]
+
+    url = None
+    roi = district_roi(norm_name)
+    if roi is not None:
+        try:
+            satellite_map = create_satellite_image(roi, year).getMapId(
+                {"min": 0, "max": 3000, "gamma": 1.2}
+            )
+            url = satellite_map["tile_fetcher"].url_format
+        except Exception as exc:
+            logger.warning("Gagal membuat citra RGB %s %s: %s", norm_name, year, exc)
+            return None
+    _SATELLITE_CACHE[key] = (time.time(), url)
+    return url
 
 
 # ==========================================
-# 5. GENERATE MAP TILE URLS PER KECAMATAN
+# 5. LAYER PETA PER KECAMATAN
 # ==========================================
 
-@lru_cache(maxsize=256)
 def get_map_layers(
     district_name: str = "Rambah Hilir",
     citra_year: int = 2025,
@@ -239,84 +226,21 @@ def get_map_layers(
         or DISTRICT_CENTERS.get(norm_name)
         or [0.9735, 100.3607]
     )
-    zoom = 9 if norm_name == "Semua Kecamatan" else 11
+    zoom = 9 if norm_name == ALL_DISTRICTS else 11
 
-    geotiff_ds = get_geotiff_dataset(norm_name)
-    if geotiff_ds is not None:
-        satellite_url = None
-        if citra_year < 2025:
-            dist_roi = get_district_boundary(norm_name).geometry()
-            satellite_img = create_satellite_image(dist_roi, citra_year)
-            satellite_map = satellite_img.getMapId({
-                "min": 0,
-                "max": 3000,
-                "gamma": 1.2
-            })
-            satellite_url = satellite_map["tile_fetcher"].url_format
-
-        encoded_dist = quote(norm_name)
-        return {
-            "allBoundaries": None,
-            "boundary": None,
-            "sawitCount": f"{base_url}api/classification-tiles/{{z}}/{{x}}/{{y}}.png?district={encoded_dist}&mode=count",
-            "sawitAnnual": f"{base_url}api/classification-tiles/{{z}}/{{x}}/{{y}}.png?district={encoded_dist}&mode=annual&year={class_year}",
-            "satellite": satellite_url,
-            "source": "geotiff",
-            "center": center,
-            "zoom": zoom,
-            "district": district_name,
-            "citraYear": citra_year,
-            "classYear": class_year,
-        }
-
-    dist_boundary = get_district_boundary(norm_name)
-
-    dist_roi = dist_boundary.geometry()
-
-    # Sentinel-2 RGB composite only generated for historical years (< 2025)
-    satellite_url = None
-    if citra_year < 2025:
-        satellite_img = create_satellite_image(dist_roi, citra_year)
-        satellite_map = satellite_img.getMapId({
-            "min": 0,
-            "max": 3000,
-            "gamma": 1.2
-        })
-        satellite_url = satellite_map["tile_fetcher"].url_format
-
-    # Thicker active boundary (width=4)
-    boundary_map = create_boundary_image(dist_boundary, width=4).getMapId({
-        "palette": ["FFFFFF"]
-    })
-
-    sawit_img = get_sawit_image(norm_name)
-    count_map = sawit_img.clip(dist_roi).getMapId({
-        "min": 0,
-        "max": 11,
-        "palette": [
-            "67000d", "a50f15", "cb181d", "ef3b2c",
-            "fb6a4a", "c7e9c0", "a1d99b", "74c476",
-            "41ab5d", "238b45", "006d2c", "00441b"
-        ]
-    })
-
-    annual_url = None
-    annual_img = get_annual_sawit_image(norm_name, class_year)
-    if annual_img is not None:
-        annual_map = annual_img.clip(dist_roi).getMapId({
-            "min": 0,
-            "max": 1,
-            "palette": ["cb181d", "238b45"],
-        })
-        annual_url = annual_map["tile_fetcher"].url_format
+    has_classification = get_geotiff_dataset(norm_name) is not None
+    encoded_dist = quote(norm_name)
+    tile_base = f"{base_url}api/classification-tiles/{{z}}/{{x}}/{{y}}.png?district={encoded_dist}"
 
     return {
-        "allBoundaries": get_all_boundaries_tile_url(),
-        "boundary": boundary_map["tile_fetcher"].url_format,
-        "sawitCount": count_map["tile_fetcher"].url_format,
-        "sawitAnnual": annual_url,
-        "satellite": satellite_url,
-        "source": "gee",
+        "allBoundaries": None,
+        "boundary": None,
+        "sawitCount": f"{tile_base}&mode=count" if has_classification else None,
+        "sawitAnnual": f"{tile_base}&mode=annual&year={class_year}" if has_classification else None,
+        "classificationAvailable": has_classification,
+        "availableDistricts": available_districts(),
+        "satellite": get_satellite_url(norm_name, citra_year),
+        "source": "geotiff",
         "center": center,
         "zoom": zoom,
         "district": district_name,
@@ -326,106 +250,18 @@ def get_map_layers(
 
 
 # ==========================================
-# 6. CALCULATE AREA STATISTICS (GEE)
+# 6. STATISTIK LUAS (LOKAL)
 # ==========================================
 
-@lru_cache(maxsize=128)
 def calculate_statistics(district_name: str = "Rambah Hilir", year: int | None = None):
     norm_name = normalize_district_name(district_name)
-
-    geotiff_ds = get_geotiff_dataset(norm_name)
-    if geotiff_ds is not None:
-        return geotiff_ds.calculate_statistics(year)
-
-    dist_boundary = get_district_boundary(norm_name)
-
-    dist_roi = dist_boundary.geometry()
-    pixel_area_ha = ee.Image.pixelArea().divide(10000)
-
-    annual_img = get_annual_sawit_image(norm_name, year) if year is not None else None
-    prev_annual_img = (
-        get_annual_sawit_image(norm_name, year - 1)
-        if year is not None and year > 2018 and annual_img is not None
-        else None
-    )
-
-    if annual_img is not None:
-        sawit_mask = annual_img.eq(1)
-        non_sawit_mask = annual_img.eq(0)
-        source = f"annual_{year}"
+    dataset = get_geotiff_dataset(norm_name)
+    if dataset is not None:
+        stats = dataset.calculate_statistics(year)
     else:
-        sawit_img = get_sawit_image(norm_name)
-        sawit_mask = sawit_img.gte(5)
-        non_sawit_mask = sawit_img.lt(5).And(sawit_img.gte(0))
-        source = "count_2015_2025"
-
-    bands = [
-        pixel_area_ha.rename("total_area"),
-        pixel_area_ha.updateMask(sawit_mask).rename("sawit_area"),
-        pixel_area_ha.updateMask(non_sawit_mask).rename("non_sawit_area"),
-    ]
-    if prev_annual_img is not None:
-        bands.extend([
-            pixel_area_ha.updateMask(prev_annual_img.eq(1)).rename("prev_sawit_area"),
-            pixel_area_ha.updateMask(prev_annual_img.eq(0)).rename("prev_non_sawit_area"),
-        ])
-
-    # Combine calculations into single reduceRegion call for speed
-    combined = ee.Image.cat(bands)
-
-    stats = combined.reduceRegion(
-        reducer=ee.Reducer.sum(),
-        geometry=dist_roi,
-        scale=30,
-        maxPixels=1e9,
-    ).getInfo()
-
-    total_area = float(stats.get("total_area") or 0.0)
-    sawit_area = float(stats.get("sawit_area") or 0.0)
-    non_sawit_area = float(stats.get("non_sawit_area") or 0.0)
-
-    classified_area = sawit_area + non_sawit_area
-    unidentified_area = max(0.0, total_area - classified_area)
-
-    sawit_pct = round((sawit_area / total_area * 100), 2) if total_area > 0 else 0.0
-    non_sawit_pct = round((non_sawit_area / total_area * 100), 2) if total_area > 0 else 0.0
-    unidentified_pct = round((unidentified_area / total_area * 100), 2) if total_area > 0 else 0.0
-
-    sawit_delta_ha = None
-    sawit_delta_pct = None
-    non_sawit_delta_ha = None
-    non_sawit_delta_pct = None
-
-    if prev_annual_img is not None:
-        prev_sawit_area = float(stats.get("prev_sawit_area") or 0.0)
-        prev_non_sawit_area = float(stats.get("prev_non_sawit_area") or 0.0)
-        prev_sawit_pct = round((prev_sawit_area / total_area * 100), 2) if total_area > 0 else 0.0
-        prev_non_sawit_pct = round((prev_non_sawit_area / total_area * 100), 2) if total_area > 0 else 0.0
-
-        sawit_delta_ha = round(sawit_area - prev_sawit_area, 2)
-        sawit_delta_pct = round(sawit_pct - prev_sawit_pct, 2)
-        non_sawit_delta_ha = round(non_sawit_area - prev_non_sawit_area, 2)
-        non_sawit_delta_pct = round(non_sawit_pct - prev_non_sawit_pct, 2)
-
-    has_data = classified_area > 100.0
-
-    return {
-        "district": district_name,
-        "year": year,
-        "source": source,
-        "totalAreaHa": round(total_area, 2),
-        "sawitHa": round(sawit_area, 2),
-        "sawitPct": sawit_pct,
-        "sawitDeltaHa": sawit_delta_ha,
-        "sawitDeltaPct": sawit_delta_pct,
-        "nonSawitHa": round(non_sawit_area, 2),
-        "nonSawitPct": non_sawit_pct,
-        "nonSawitDeltaHa": non_sawit_delta_ha,
-        "nonSawitDeltaPct": non_sawit_delta_pct,
-        "unidentifiedHa": round(unidentified_area, 2),
-        "unidentifiedPct": unidentified_pct,
-        "hasData": has_data,
-    }
+        # Belum ada raster klasifikasi: tampilkan luas wilayah saja
+        stats = build_statistics(norm_name, [], year, district_area_ha(norm_name))
+    return {**stats, "district": district_name}
 
 
 # ==========================================

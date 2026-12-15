@@ -531,3 +531,9 @@ select { width: 100%; background: #fbfcfb; border: 1px solid #e5ebe6; border-rad
 .anomaly-events tr.tersaring td {
   color: #8a958c;
 }
+
+.legend-warning {
+  font-size: 10px;
+  color: #b45309;
+  font-weight: 600;
+}

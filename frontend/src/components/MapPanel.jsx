@@ -297,10 +297,6 @@ export default function MapPanel({
         return response.json();
       })
       .then((data) => {
-        if (!data.sawitCount) {
-          throw new Error("URL layer klasifikasi belum lengkap.");
-        }
-
         setLayers(data);
         setIsYearLoading(false);
       })
@@ -363,7 +359,7 @@ export default function MapPanel({
             )}
 
             {/* Layer deteksi sawit (tahunan 2018-2025 jika tersedia, fallback ke count 2015-2025) */}
-            {activeLayer === "Deteksi Sawit" && (
+            {activeLayer === "Deteksi Sawit" && layers.classificationAvailable && (
               <TileLayer
                 key={`sawit-annual-${layers.district || district}-${classYear}-${Boolean(layers.sawitAnnual)}`}
                 url={layers.sawitAnnual || layers.sawitCount}
@@ -375,7 +371,7 @@ export default function MapPanel({
             )}
 
             {/* Layer frekuensi sawit 2015-2025 */}
-            {activeLayer === "Frekuensi 2015–2025" && (
+            {activeLayer === "Frekuensi 2015–2025" && layers.classificationAvailable && (
               <TileLayer
                 key={`sawit-count-${layers.district || district}`}
                 url={layers.sawitCount}
@@ -530,13 +526,13 @@ export default function MapPanel({
               <>
                 <strong>Peta gagal dimuat</strong>
                 <span>{error}</span>
-                <small>Pastikan backend GEE berjalan di port 8000.</small>
+                <small>Pastikan backend berjalan di port 8000.</small>
               </>
             ) : (
               <>
                 <div className="map-loader" />
                 <strong>
-                  Memuat peta Google Earth Engine ({district} - {citraYear})...
+                  Memuat peta ({district} - {citraYear})...
                 </strong>
               </>
             )}
@@ -748,6 +744,12 @@ export default function MapPanel({
                     Tidak teridentifikasi
                   </span>
 
+                  {layers && !layers.classificationAvailable && (
+                    <span className="legend-warning">
+                      Data klasifikasi {district} belum tersedia
+                    </span>
+                  )}
+
                   <hr />
 
                   <label className="map-opacity">
@@ -834,7 +836,7 @@ export default function MapPanel({
 
         <div className="map-credit">
           {citraYear === 2025
-            ? "Google Earth Engine · Google Hybrid (HD)"
+            ? "Google Hybrid (HD)"
             : `Google Earth Engine · Sentinel-2 (${citraYear})`}
         </div>
       </div>
