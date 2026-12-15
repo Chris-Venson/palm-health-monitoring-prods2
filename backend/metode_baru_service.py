@@ -1,55 +1,58 @@
-"""Layer kesehatan sawit untuk METODE BARU (drop vs median drop global + cek setelah drop).
+"""Layer kesehatan sawit METODE BARU (drop vs median drop global + cek setelah drop), multi-kecamatan.
 
-Data dibangun oleh tools/build_metode_baru_dataset.py. Setiap sel menyimpan bitmask tahun
-(bit 0 = 2019) untuk tiga hal, per indeks NDVI dan NBR:
-  - mask_kejadian   : ada kejadian tahap 1 (z <= -3,5 terhadap median drop global)
-  - mask_rusak      : ada kejadian yang lolos tahap 2 (datar / makin turun / data kurang)
-  - mask_rusak_d02  : sama, tetapi hanya kejadian dengan kedalaman >= 0,2
+Data per kecamatan ada di data/kesehatan/<slug>/grid.npz (dibangun tools/build_kesehatan_dataset.py):
+cell_id, longitude, latitude dan bitmask tahun (bit 0 = 2019) per indeks NDVI/NBR:
+  <ix>_kejadian   ada kejadian tahap 1 (z <= -3,5 terhadap median drop global)
+  <ix>_rusak      ada kejadian yang lolos tahap 2 (datar / makin turun / data kurang)
+  <ix>_rusak_d02  sama, tetapi hanya kejadian dengan kedalaman >= 0,2
 
-Kategori warna memakai konstanta yang sama dengan layer metode lama.
+Semua array disimpan sebagai numpy supaya jutaan grid tetap ringan; tile digambar secara vektor.
+Data bersifat spasial, jadi tile menggabungkan semua kecamatan yang tersedia.
 """
-import csv
-import gzip
 import math
-from collections import defaultdict
+import threading
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 try:
     from backend.anomaly_service import (
-        BUCKET_SIZE,
         CAT_AWAN,
         CAT_BORDERLINE,
         CAT_NORMAL,
         CAT_RUSAK_KEDUANYA,
         CAT_RUSAK_SATU,
-        render_category_tile,
+        CATEGORY_RGBA,
+        EMPTY_TILE_PNG,
+        HALF_CELL_DEG,
+        encode_rgba_png,
     )
+    from backend.geotiff_service import ALL_DISTRICTS, _district_display_name, district_key
 except ImportError:
     from anomaly_service import (
-        BUCKET_SIZE,
         CAT_AWAN,
         CAT_BORDERLINE,
         CAT_NORMAL,
         CAT_RUSAK_KEDUANYA,
         CAT_RUSAK_SATU,
-        render_category_tile,
+        CATEGORY_RGBA,
+        EMPTY_TILE_PNG,
+        HALF_CELL_DEG,
+        encode_rgba_png,
     )
+    from geotiff_service import ALL_DISTRICTS, _district_display_name, district_key
 
-DATA_DIR = Path(__file__).resolve().parent / "data"
-METODE_BARU_FILES = {
-    "Rambah Hilir": DATA_DIR / "metode_baru_rambah_hilir_172k.csv.gz",
-}
+KESEHATAN_DIR = Path(__file__).resolve().parent / "data" / "kesehatan"
 
 YEAR0 = 2019
 YEARS = list(range(2019, 2026))
 ALL_YEARS_MASK = (1 << len(YEARS)) - 1
 HA_PER_CELL = 0.09  # sel 30 m x 30 m
 
-KAT_LABEL = {"D": "DATAR", "M": "MAKIN_TURUN", "K": "DATA_KURANG", "N": "NAIK_LAGI"}
-
-# Posisi field pada tuple sel di bucket
-_LON, _LAT, _NDVI_EV, _NDVI_R, _NDVI_R02, _NBR_EV, _NBR_R, _NBR_R02, _IDX = range(9)
+_LUT = np.zeros((256, 4), dtype=np.uint8)
+for _cat, _rgba in CATEGORY_RGBA.items():
+    _LUT[_cat] = _rgba
 
 
 def year_mask(year: int | None) -> int:
@@ -60,139 +63,202 @@ def year_mask(year: int | None) -> int:
     return 1 << (year - YEAR0)
 
 
-def classify(ndvi_ev: int, ndvi_r: int, nbr_ev: int, nbr_r: int, ym: int) -> int:
-    """Kategori sel untuk tahun (bitmask ``ym``).
+def classify(ndvi_ev, ndvi_r, nbr_ev, nbr_r, ym: int):
+    """Kategori per grid untuk tahun (bitmask ``ym``). Bekerja untuk skalar maupun array numpy.
 
     rusak di NDVI & NBR -> merah, salah satu -> oranye,
     hanya kejadian tahap 1 yang tersaring (naik lagi / dangkal) -> abu-abu, selain itu normal.
     """
-    a = bool(ndvi_r & ym)
-    b = bool(nbr_r & ym)
-    if a and b:
-        return CAT_RUSAK_KEDUANYA
-    if a or b:
-        return CAT_RUSAK_SATU
-    if (ndvi_ev | nbr_ev) & ym:
-        return CAT_AWAN
-    return CAT_NORMAL
+    a = (np.asarray(ndvi_r) & ym) > 0
+    b = (np.asarray(nbr_r) & ym) > 0
+    ev = ((np.asarray(ndvi_ev) | np.asarray(nbr_ev)) & ym) > 0
+    return np.where(a & b, CAT_RUSAK_KEDUANYA, np.where(a | b, CAT_RUSAK_SATU, np.where(ev, CAT_AWAN, CAT_NORMAL)))
 
 
-def _parse_events(text: str) -> list[dict[str, Any]]:
-    events = []
-    if not text:
-        return events
-    for item in text.split(";"):
-        tgl_awal, tgl_bawah, kat, depth, r = item.split("|")
-        events.append(
-            {
-                "tglAwal": tgl_awal,
-                "tglBawah": tgl_bawah or None,
-                "kategori": KAT_LABEL.get(kat, kat),
-                "lolos": kat != "N",
-                "kedalaman": float(depth),
-                "R": float(r) if r and kat != "K" else None,
-            }
+class HealthDistrict:
+    def __init__(self, slug: str, path: Path):
+        self.slug = slug
+        self.path = path
+        self.name = _district_display_name(slug)
+        g = np.load(path / "grid.npz")
+        self.lon = g["longitude"]
+        self.lat = g["latitude"]
+        self.masks = {
+            f"{ix}_{k}": g[f"{ix}_{k}"]
+            for ix in ("ndvi", "nbr")
+            for k in ("kejadian", "rusak", "rusak_d02")
+        }
+        self.n = len(self.lon)
+        self.bounds = (
+            float(self.lon.min()) - HALF_CELL_DEG,
+            float(self.lon.max()) + HALF_CELL_DEG,
+            float(self.lat.min()) - HALF_CELL_DEG,
+            float(self.lat.max()) + HALF_CELL_DEG,
         )
-    return events
+        self._cell_id: np.ndarray | None = None
+
+    @property
+    def cell_id(self) -> np.ndarray:
+        if self._cell_id is None:
+            self._cell_id = np.load(self.path / "grid.npz")["cell_id"]
+        return self._cell_id
+
+    def masks_for(self, min_depth: float, sel=slice(None)):
+        r = "rusak_d02" if min_depth >= 0.2 else "rusak"
+        m = self.masks
+        return m["ndvi_kejadian"][sel], m[f"ndvi_{r}"][sel], m["nbr_kejadian"][sel], m[f"nbr_{r}"][sel]
+
+    def intersects(self, min_lon: float, max_lon: float, min_lat: float, max_lat: float) -> bool:
+        b0, b1, b2, b3 = self.bounds
+        return not (max_lon < b0 or min_lon > b1 or max_lat < b2 or min_lat > b3)
 
 
-class MetodeBaruDataset:
-    def __init__(self, csv_path: Path):
-        self.csv_path = csv_path
-        self.buckets: dict[tuple[int, int], list[tuple]] = defaultdict(list)
-        self.cells: list[tuple] = []
-        self.cell_ids: list[str] = []
-        self.event_text: list[tuple[str, str]] = []
-        self.min_lon = 999.0
-        self.max_lon = -999.0
-        self.min_lat = 999.0
-        self.max_lat = -999.0
-        self._summary_cache: dict[float, dict[str, Any]] = {}
-        self._load()
+def _tile_lonlat(z: int, x: int, y: int) -> tuple[float, float, float, float]:
+    n = 1 << z
+    min_lon = x / n * 360.0 - 180.0
+    max_lon = (x + 1) / n * 360.0 - 180.0
+    max_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n))))
+    min_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (y + 1) / n))))
+    return min_lon, max_lon, min_lat, max_lat
 
-    def _load(self) -> None:
-        with gzip.open(self.csv_path, "rt", newline="", encoding="utf-8") as f:
-            for idx, row in enumerate(csv.DictReader(f)):
-                lon = float(row["longitude"])
-                lat = float(row["latitude"])
-                cell = (
-                    lon,
-                    lat,
-                    int(row["ndvi_mask_kejadian"]),
-                    int(row["ndvi_mask_rusak"]),
-                    int(row["ndvi_mask_rusak_d02"]),
-                    int(row["nbr_mask_kejadian"]),
-                    int(row["nbr_mask_rusak"]),
-                    int(row["nbr_mask_rusak_d02"]),
-                    idx,
-                )
-                self.min_lon = min(self.min_lon, lon)
-                self.max_lon = max(self.max_lon, lon)
-                self.min_lat = min(self.min_lat, lat)
-                self.max_lat = max(self.max_lat, lat)
-                self.buckets[(math.floor(lon / BUCKET_SIZE), math.floor(lat / BUCKET_SIZE))].append(cell)
-                self.cells.append(cell)
-                self.cell_ids.append(row["cell_id"])
-                self.event_text.append((row["ndvi_kejadian"], row["nbr_kejadian"]))
 
-    @staticmethod
-    def _masks(cell: tuple, min_depth: float) -> tuple[int, int, int, int]:
-        strict = min_depth >= 0.2
-        ndvi_r = cell[_NDVI_R02] if strict else cell[_NDVI_R]
-        nbr_r = cell[_NBR_R02] if strict else cell[_NBR_R]
-        return cell[_NDVI_EV], ndvi_r, cell[_NBR_EV], nbr_r
+def _merc_y(lat: np.ndarray) -> np.ndarray:
+    s = np.sin(np.radians(lat))
+    return 0.5 - np.log((1.0 + s) / (1.0 - s)) / (4.0 * math.pi)
+
+
+def render_cells(z: int, x: int, y: int, lon: np.ndarray, lat: np.ndarray, cat: np.ndarray) -> bytes:
+    """Gambar grid 30 m ke tile 256x256; kategori tertinggi menang bila berbagi piksel."""
+    if lon.size == 0:
+        return EMPTY_TILE_PNG
+    n = 1 << z
+    scale = n * 256.0
+    ox = x * 256.0
+    oy = y * 256.0
+    grid = np.full((256, 256), -1, dtype=np.int16)
+
+    if z >= 14:
+        # floor (bukan int): grid di luar tile tidak ikut tergambar di baris/kolom 0
+        px0 = np.maximum(0, np.floor(((lon - HALF_CELL_DEG + 180.0) / 360.0) * scale - ox).astype(np.int64))
+        px1 = np.minimum(255, np.floor(((lon + HALF_CELL_DEG + 180.0) / 360.0) * scale - ox).astype(np.int64))
+        py0 = np.maximum(0, np.floor(_merc_y(lat + HALF_CELL_DEG) * scale - oy).astype(np.int64))
+        py1 = np.minimum(255, np.floor(_merc_y(lat - HALF_CELL_DEG) * scale - oy).astype(np.int64))
+        keep = (px0 <= px1) & (py0 <= py1)
+        order = np.argsort(cat[keep], kind="stable")  # kategori rendah dulu, yang tinggi menimpa
+        for a0, a1, b0, b1, c in zip(
+            px0[keep][order], px1[keep][order], py0[keep][order], py1[keep][order], cat[keep][order]
+        ):
+            block = grid[b0:b1 + 1, a0:a1 + 1]
+            np.maximum(block, c, out=block)
+    else:
+        px = np.floor(((lon + 180.0) / 360.0) * scale - ox).astype(np.int64)
+        py = np.floor(_merc_y(lat) * scale - oy).astype(np.int64)
+        keep = (px >= 0) & (px < 256) & (py >= 0) & (py < 256)
+        np.maximum.at(grid, (py[keep], px[keep]), cat[keep].astype(np.int16))
+
+    if not (grid >= 0).any():
+        return EMPTY_TILE_PNG
+    rgba = np.zeros((256, 256, 4), dtype=np.uint8)
+    filled = grid >= 0
+    rgba[filled] = _LUT[grid[filled]]
+    return encode_rgba_png(256, 256, bytearray(rgba.tobytes()))
+
+
+class HealthRegistry:
+    """Semua kecamatan yang punya data kesehatan (folder data/kesehatan/<slug>/grid.npz)."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self._lock = threading.Lock()
+        self._districts: dict[str, HealthDistrict] = {}
+        self._summary_cache: dict[tuple[str, float], dict[str, Any]] = {}
+
+    def _slugs(self) -> list[str]:
+        if not self.root.exists():
+            return []
+        return sorted(p.parent.name for p in self.root.glob("*/grid.npz"))
+
+    def districts(self) -> list[HealthDistrict]:
+        with self._lock:
+            for slug in self._slugs():
+                if slug not in self._districts:
+                    self._districts[slug] = HealthDistrict(slug, self.root / slug)
+            return list(self._districts.values())
+
+    def available(self) -> list[str]:
+        return [d.name for d in self.districts()]
+
+    def get(self, name: str) -> HealthDistrict | None:
+        key = district_key(name)
+        return next((d for d in self.districts() if d.slug == key), None)
+
+    def has(self, name: str) -> bool:
+        if district_key(name) == district_key(ALL_DISTRICTS):
+            return bool(self.districts())
+        return self.get(name) is not None
 
     def render_tile(
-        self,
-        z: int,
-        x: int,
-        y: int,
-        status_filter: str = "all",
-        year_filter: int | None = None,
-        min_depth: float = 0.0,
+        self, z: int, x: int, y: int, status_filter: str = "all", year_filter: int | None = None, min_depth: float = 0.0
     ) -> bytes:
+        t_min_lon, t_max_lon, t_min_lat, t_max_lat = _tile_lonlat(z, x, y)
+        pad = HALF_CELL_DEG
+        t_min_lon, t_max_lon, t_min_lat, t_max_lat = t_min_lon - pad, t_max_lon + pad, t_min_lat - pad, t_max_lat + pad
         ym = year_mask(year_filter)
+        lons, lats, cats = [], [], []
+        for d in self.districts():
+            if not d.intersects(t_min_lon, t_max_lon, t_min_lat, t_max_lat):
+                continue
+            sel = np.flatnonzero(
+                (d.lon >= t_min_lon) & (d.lon <= t_max_lon) & (d.lat >= t_min_lat) & (d.lat <= t_max_lat)
+            )
+            if sel.size == 0:
+                continue
+            cat = classify(*d.masks_for(min_depth, sel), ym)
+            if status_filter == "rusak":
+                keep = cat >= CAT_BORDERLINE
+                sel, cat = sel[keep], cat[keep]
+            lons.append(d.lon[sel])
+            lats.append(d.lat[sel])
+            cats.append(cat)
+        if not lons:
+            return EMPTY_TILE_PNG
+        return render_cells(z, x, y, np.concatenate(lons), np.concatenate(lats), np.concatenate(cats))
 
-        def category(cell: tuple) -> int:
-            cat = classify(*self._masks(cell, min_depth), ym)
-            if status_filter == "rusak" and cat < CAT_BORDERLINE:
-                return -1
-            return cat
-
-        return render_category_tile(
-            self.buckets, (self.min_lon, self.max_lon, self.min_lat, self.max_lat), z, x, y, category
-        )
-
-    def summary(self, min_depth: float = 0.0) -> dict[str, Any]:
+    def summary(self, name: str, min_depth: float = 0.0) -> dict[str, Any] | None:
         key = 0.2 if min_depth >= 0.2 else 0.0
-        if key in self._summary_cache:
-            return self._summary_cache[key]
+        if district_key(name) == district_key(ALL_DISTRICTS):
+            ds = self.districts()
+        else:
+            d = self.get(name)
+            ds = [d] if d else []
+        if not ds:
+            return None
+        cache_key = (district_key(name), key, tuple(d.slug for d in ds))
+        if cache_key in self._summary_cache:
+            return self._summary_cache[cache_key]
 
         def count(ym: int) -> dict[str, int]:
-            c = {"rusakKeduanya": 0, "rusakSalahSatu": 0, "tersaring": 0, "normal": 0}
-            for cell in self.cells:
-                cat = classify(*self._masks(cell, key), ym)
-                if cat == CAT_RUSAK_KEDUANYA:
-                    c["rusakKeduanya"] += 1
-                elif cat == CAT_RUSAK_SATU:
-                    c["rusakSalahSatu"] += 1
-                elif cat == CAT_AWAN:
-                    c["tersaring"] += 1
-                else:
-                    c["normal"] += 1
-            return c
+            c = np.zeros(5, np.int64)
+            for d in ds:
+                c += np.bincount(classify(*d.masks_for(key), ym), minlength=5)
+            return {
+                "rusakKeduanya": int(c[CAT_RUSAK_KEDUANYA]),
+                "rusakSalahSatu": int(c[CAT_RUSAK_SATU]),
+                "tersaring": int(c[CAT_AWAN]),
+                "normal": int(c[CAT_NORMAL]),
+            }
 
-        total = len(self.cells)
+        total = sum(d.n for d in ds)
         semua = count(ALL_YEARS_MASK)
         rusak = semua["rusakKeduanya"] + semua["rusakSalahSatu"]
         by_year = {}
         for yr in YEARS:
             cy = count(year_mask(yr))
             by_year[yr] = {**cy, "rusakTotalHa": round((cy["rusakKeduanya"] + cy["rusakSalahSatu"]) * HA_PER_CELL, 2)}
-
-        self._summary_cache[key] = {
+        result = {
             "method": "baru",
             "minDepth": key,
+            "districts": [d.name for d in ds],
             "totalCells": total,
             "rusakKeduanyaCells": semua["rusakKeduanya"],
             "rusakSalahSatuCells": semua["rusakSalahSatu"],
@@ -203,55 +269,45 @@ class MetodeBaruDataset:
             "rusakKeduanyaHa": round(semua["rusakKeduanya"] * HA_PER_CELL, 2),
             "byYear": by_year,
         }
-        return self._summary_cache[key]
+        self._summary_cache[cache_key] = result
+        return result
 
-    def find_nearest_cell(
+    def find_nearest(
         self, lat: float, lon: float, min_depth: float = 0.0, max_dist_deg: float = 0.0005
     ) -> dict[str, Any] | None:
-        bx = math.floor(lon / BUCKET_SIZE)
-        by = math.floor(lat / BUCKET_SIZE)
-        best_dist2 = max_dist_deg * max_dist_deg
-        best = None
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for cell in self.buckets.get((bx + dx, by + dy), ()):
-                    d2 = (cell[_LON] - lon) ** 2 + (cell[_LAT] - lat) ** 2
-                    if d2 <= best_dist2:
-                        best_dist2 = d2
-                        best = cell
+        best = None  # (dist2, district, row)
+        for d in self.districts():
+            if not d.intersects(lon - max_dist_deg, lon + max_dist_deg, lat - max_dist_deg, lat + max_dist_deg):
+                continue
+            near = np.flatnonzero((np.abs(d.lon - lon) <= max_dist_deg) & (np.abs(d.lat - lat) <= max_dist_deg))
+            if near.size == 0:
+                continue
+            d2 = (d.lon[near] - lon) ** 2 + (d.lat[near] - lat) ** 2
+            j = int(np.argmin(d2))
+            if d2[j] <= max_dist_deg ** 2 and (best is None or d2[j] < best[0]):
+                best = (float(d2[j]), d, int(near[j]))
         if best is None:
             return None
 
-        idx = best[_IDX]
-        ndvi_ev, ndvi_r, nbr_ev, nbr_r = self._masks(best, min_depth)
-        ndvi_txt, nbr_txt = self.event_text[idx]
+        _, d, row = best
+        ndvi_ev, ndvi_r, nbr_ev, nbr_r = (int(v) for v in d.masks_for(min_depth, row))
         return {
             "method": "baru",
-            "row": idx,
-            "cellId": self.cell_ids[idx],
-            "longitude": best[_LON],
-            "latitude": best[_LAT],
-            "category": classify(ndvi_ev, ndvi_r, nbr_ev, nbr_r, ALL_YEARS_MASK),
+            "district": d.name,
+            "districtSlug": d.slug,
+            "row": row,
+            "cellId": str(d.cell_id[row]),
+            "longitude": float(d.lon[row]),
+            "latitude": float(d.lat[row]),
+            "category": int(classify(ndvi_ev, ndvi_r, nbr_ev, nbr_r, ALL_YEARS_MASK)),
             "minDepth": 0.2 if min_depth >= 0.2 else 0.0,
             "ndviTahunRusak": [yr for yr in YEARS if ndvi_r & year_mask(yr)],
             "nbrTahunRusak": [yr for yr in YEARS if nbr_r & year_mask(yr)],
-            "ndviKejadian": _parse_events(ndvi_txt),
-            "nbrKejadian": _parse_events(nbr_txt),
         }
 
 
-_CACHE: dict[str, MetodeBaruDataset] = {}
+_REGISTRY = HealthRegistry(KESEHATAN_DIR)
 
 
-def get_metode_baru_dataset(district_name: str) -> MetodeBaruDataset | None:
-    norm = district_name.strip()
-    # Data kesehatan bersifat spasial (lat/lon) dan baru ada untuk Rambah Hilir:
-    # kecamatan lain memakai dataset yang sama supaya grid Rambah Hilir tetap tampil/bisa diklik.
-    if norm not in METODE_BARU_FILES:
-        norm = "Rambah Hilir"
-    path = METODE_BARU_FILES.get(norm)
-    if not path or not path.exists():
-        return None
-    if norm not in _CACHE:
-        _CACHE[norm] = MetodeBaruDataset(path)
-    return _CACHE[norm]
+def get_health_registry() -> HealthRegistry:
+    return _REGISTRY

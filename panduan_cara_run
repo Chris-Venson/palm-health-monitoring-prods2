@@ -17,12 +17,12 @@ Buka http://localhost:5173/
 
 Layer Kesehatan Sawit punya 2 metode (pilih di legenda):
 - Lama : max drop per piksel (data/hasil_median_murni_delanggu_172k.csv)
-- Baru : drop vs median drop global + cek 30 hari setelah drop (data/metode_baru_rambah_hilir_172k.csv.gz)
+- Baru : drop vs median drop global + cek 30 hari setelah drop (data/kesehatan/<kecamatan>/)
 
-Data metode baru dibangun dari hasil analisis metode baru (butuh pandas, cukup sekali):
-python backend/tools/build_metode_baru_dataset.py "<folder data METODE_BARU_DROP_VS_MEDIAN_DROP_GLOBAL>"
-
-Grafik & statistik per grid (klik grid di peta):
-butuh data deret waktu di backend/data/timeseries/ (~290 MB, tidak ikut git). Bangun sekali dengan:
-python backend/tools/build_timeseries_store.py "<folder METODE_DOSEN_5HARI_GAPFILL10_SG_MEDIAN/data>" "<folder METODE_BARU_DROP_VS_MEDIAN_DROP_GLOBAL/data>"
-Tanpa data itu peta tetap jalan, panel grid hanya menampilkan pesan data belum ada.
+Data kesehatan per kecamatan ada di backend/data/kesehatan/<kecamatan>/:
+- grid.npz (ikut git): posisi grid + tahun rusak/tersaring, dipakai layer peta.
+- ts.bin + ts_meta.npz (TIDAK ikut git, ~300 MB per 170 ribu grid): deret waktu untuk grafik saat grid diklik.
+  Salin foldernya dari laptop yang punya, atau bangun ulang (butuh pandas):
+python backend/tools/build_kesehatan_dataset.py <slug> --prefix <prefix> --sg-dir "<folder deret waktu>" --baru-dir "<folder hasil metode baru>" [--hasil-piksel <file>]
+  Contoh perintah untuk Rambah Hilir dan kecamatan lain ada di docstring skrip itu.
+Tanpa ts.bin peta tetap jalan, panel grid hanya menampilkan pesan data belum ada.

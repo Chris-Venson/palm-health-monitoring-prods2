@@ -1,6 +1,6 @@
 """Deret waktu & statistik per grid (30 m) untuk panel grafik di webgis.
 
-Data dibangun oleh tools/build_timeseries_store.py (tidak ikut ke git karena besar).
+Data per kecamatan dibangun oleh tools/build_kesehatan_dataset.py (ts.bin tidak ikut ke git karena besar).
 Perhitungan tahap 1 dan tahap 2 di sini sama dengan skrip analisis metode baru:
   tahap 1  drop D = X(t+1) - X(t); z = (D - median drop global) / skala MAD; z <= -3,5 -> kandidat,
            hanya langkah yang didukung observasi (flag > 0) dan populasi aktif; langkah berurutan digabung.
@@ -15,10 +15,7 @@ from typing import Any
 
 import numpy as np
 
-DATA_DIR = Path(__file__).resolve().parent / "data" / "timeseries"
-STORE_FILES = {
-    "Rambah Hilir": (DATA_DIR / "rambah_hilir_ts.bin", DATA_DIR / "rambah_hilir_ts_meta.npz"),
-}
+KESEHATAN_DIR = Path(__file__).resolve().parent / "data" / "kesehatan"
 
 Z_MAIN = -3.5
 PRE_N = 6
@@ -203,15 +200,12 @@ class TimeSeriesStore:
 _STORES: dict[str, TimeSeriesStore] = {}
 
 
-def get_timeseries_store(district_name: str) -> TimeSeriesStore | None:
-    norm = district_name.strip()
-    # Data kesehatan bersifat spasial (lat/lon) dan baru ada untuk Rambah Hilir:
-    # kecamatan lain memakai dataset yang sama supaya grid Rambah Hilir tetap tampil/bisa diklik.
-    if norm not in STORE_FILES:
-        norm = "Rambah Hilir"
-    paths = STORE_FILES.get(norm)
-    if not paths or not all(p.exists() for p in paths):
+def get_timeseries_store(slug: str) -> TimeSeriesStore | None:
+    """Penyimpanan deret waktu kecamatan (slug folder di data/kesehatan/), None kalau belum dibangun."""
+    folder = KESEHATAN_DIR / slug
+    paths = (folder / "ts.bin", folder / "ts_meta.npz")
+    if not all(p.exists() for p in paths):
         return None
-    if norm not in _STORES:
-        _STORES[norm] = TimeSeriesStore(*paths)
-    return _STORES[norm]
+    if slug not in _STORES:
+        _STORES[slug] = TimeSeriesStore(*paths)
+    return _STORES[slug]

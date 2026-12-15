@@ -28,5 +28,6 @@ service-account*.json
 .DS_Store
 Thumbs.db
 
-# Deret waktu per grid (besar, dibangun dengan backend/tools/build_timeseries_store.py)
-backend/data/timeseries/
+# Deret waktu per grid (besar, dibangun dengan backend/tools/build_kesehatan_dataset.py)
+backend/data/kesehatan/*/ts.bin
+backend/data/kesehatan/*/ts_meta.npz

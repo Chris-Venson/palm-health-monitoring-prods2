@@ -18,7 +18,7 @@ try:
         get_district_geometry,
         get_geotiff_dataset,
     )
-    from backend.metode_baru_service import get_metode_baru_dataset
+    from backend.metode_baru_service import get_health_registry
     from backend.timeseries_service import get_timeseries_store
 except ImportError:
     from anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
@@ -30,7 +30,7 @@ except ImportError:
         get_district_geometry,
         get_geotiff_dataset,
     )
-    from metode_baru_service import get_metode_baru_dataset
+    from metode_baru_service import get_health_registry
     from timeseries_service import get_timeseries_store
 
 logger = logging.getLogger("palm-health")
@@ -86,7 +86,6 @@ app.add_middleware(
 # ==========================================
 
 ALL_DISTRICTS = "Semua Kecamatan"
-HEALTH_DISTRICTS = ["Rambah Hilir"]
 
 # Centroids for all 16 kecamatan in Rokan Hulu
 DISTRICT_CENTERS = {
@@ -246,8 +245,8 @@ def get_map_layers(
         "sawitAnnual": f"{tile_base}&mode=annual&year={class_year}" if has_classification else None,
         "classificationAvailable": has_classification,
         # Data kesehatan (deret waktu NDVI/NBR per grid) baru diekstrak untuk Rambah Hilir
-        "healthAvailable": norm_name in HEALTH_DISTRICTS or norm_name == ALL_DISTRICTS,
-        "healthDistricts": HEALTH_DISTRICTS,
+        "healthAvailable": get_health_registry().has(norm_name),
+        "healthDistricts": get_health_registry().available(),
         "availableDistricts": available_districts(),
         "satellite": get_satellite_url(norm_name, citra_year),
         "source": "geotiff",
@@ -347,10 +346,8 @@ def anomaly_tiles(
     min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
     if method == "baru":
-        dataset = get_metode_baru_dataset(district)
-        if dataset is None:
-            return Response(content=EMPTY_TILE_PNG, media_type="image/png")
-        png_bytes = dataset.render_tile(
+        # data kesehatan bersifat spasial: tile menggabungkan semua kecamatan yang tersedia
+        png_bytes = get_health_registry().render_tile(
             z, x, y, status_filter=status, year_filter=year, min_depth=min_depth
         )
         return Response(
@@ -380,8 +377,7 @@ def anomaly_cell(
     min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
     if method == "baru":
-        dataset = get_metode_baru_dataset(district)
-        cell = dataset.find_nearest_cell(lat, lon, min_depth=min_depth) if dataset else None
+        cell = get_health_registry().find_nearest(lat, lon, min_depth=min_depth)
         return {"found": True, **cell} if cell else {"found": False}
 
     dataset = get_anomaly_dataset(district)
@@ -401,10 +397,10 @@ def anomaly_summary(
     min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
     if method == "baru":
-        dataset = get_metode_baru_dataset(district)
-        if dataset is None:
+        summary = get_health_registry().summary(normalize_district_name(district), min_depth)
+        if summary is None:
             return {"available": False, "district": district}
-        return {"available": True, "district": district, **dataset.summary(min_depth)}
+        return {"available": True, "district": district, **summary}
 
     dataset = get_anomaly_dataset(district)
     if dataset is None:
@@ -420,16 +416,17 @@ def cell_detail(
     min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
     """Detail satu grid 30 m: deret waktu NDVI/NBR, kejadian drop (metode baru) dan angka metode lama."""
-    baru = get_metode_baru_dataset(district)
-    cell = baru.find_nearest_cell(lat, lon, min_depth=min_depth) if baru else None
+    # grid terdekat dari kecamatan mana pun yang punya data kesehatan
+    cell = get_health_registry().find_nearest(lat, lon, min_depth=min_depth)
     if cell is None:
         return {"found": False}
 
     row = cell["row"]
-    store = get_timeseries_store(district)
+    store = get_timeseries_store(cell["districtSlug"])
     timeseries = store.analyse(row) if store else None
 
-    lama_ds = get_anomaly_dataset(district)
+    # metode lama baru tersedia untuk Rambah Hilir
+    lama_ds = get_anomaly_dataset("Rambah Hilir") if cell["districtSlug"] == "rambah_hilir" else None
     lama = lama_ds.cell_by_row(row) if lama_ds else None
     if lama is not None and lama["cellId"] != cell["cellId"]:
         lama = None  # urutan baris berbeda: jangan tampilkan angka yang salah sel
@@ -437,6 +434,7 @@ def cell_detail(
     return {
         "found": True,
         "cellId": cell["cellId"],
+        "district": cell["district"],
         "latitude": cell["latitude"],
         "longitude": cell["longitude"],
         "metodeBaru": cell,
