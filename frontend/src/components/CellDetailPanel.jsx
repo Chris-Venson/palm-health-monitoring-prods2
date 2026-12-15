@@ -248,9 +248,8 @@ export default function CellDetailPanel({ detail, loading, error, onClose }) {
   const label = index.toUpperCase();
 
   return (
-    <div className="cell-modal-backdrop" onClick={onClose}>
-      <div className="cell-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Detail grid">
-        <header className="cell-modal-head">
+    <section className="cell-card" aria-label="Detail grid">
+      <header className="cell-card-head">
           <div>
             <strong>{detail?.cellId || "Memuat grid..."}</strong>
             {detail?.found && (
@@ -410,7 +409,6 @@ export default function CellDetailPanel({ detail, loading, error, onClose }) {
             )}
           </>
         )}
-      </div>
-    </div>
+    </section>
   );
 }

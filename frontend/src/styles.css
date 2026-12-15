@@ -519,28 +519,16 @@ select { width: 100%; background: #fbfcfb; border: 1px solid #e5ebe6; border-rad
 }
 
 /* ===== Panel detail grid ===== */
-.cell-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 5000;
-  background: #0f1f1466;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 4vh 2vw;
-  overflow-y: auto;
-}
-
-.cell-modal {
-  width: min(1000px, 96vw);
+.cell-card {
+  margin-top: 14px;
   background: #fff;
-  border-radius: 14px;
-  box-shadow: 0 12px 40px #0004;
+  border: 1px solid #e5ece6;
+  border-radius: 15px;
   padding: 16px 20px 20px;
   color: #26342b;
 }
 
-.cell-modal-head {
+.cell-card-head {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -548,17 +536,17 @@ select { width: 100%; background: #fbfcfb; border: 1px solid #e5ebe6; border-rad
   padding-bottom: 10px;
 }
 
-.cell-modal-head > div:first-child {
+.cell-card-head > div:first-child {
   flex: 1;
   display: grid;
 }
 
-.cell-modal-head strong {
+.cell-card-head strong {
   font-size: 15px;
   color: #1f4f24;
 }
 
-.cell-modal-head small {
+.cell-card-head small {
   color: #6b7a6f;
   font-size: 11px;
 }

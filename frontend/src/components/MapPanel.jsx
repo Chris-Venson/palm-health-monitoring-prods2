@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import {
   MapContainer,
   TileLayer,
@@ -751,18 +750,15 @@ export default function MapPanel({
         {cellLoading && <div className="map-cell-status">Memuat grafik grid...</div>}
         {!cellLoading && cellError && <div className="map-cell-status error">{cellError}</div>}
 
-        {cellDetail &&
-          createPortal(
-            <CellDetailPanel detail={cellDetail} onClose={() => setCellDetail(null)} />,
-            (isFullscreen && document.fullscreenElement) || document.body
-          )}
-
         <div className="map-credit">
           {citraYear === 2025
             ? "Google Hybrid (HD)"
             : `Google Earth Engine · Sentinel-2 (${citraYear})`}
         </div>
       </div>
+
+      {/* Detail grid yang diklik: card biasa di bawah peta (bukan pop-up) */}
+      {cellDetail && <CellDetailPanel detail={cellDetail} onClose={() => setCellDetail(null)} />}
     </section>
   );
 }
