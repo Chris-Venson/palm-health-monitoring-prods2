@@ -1,0 +1,78 @@
+{
+  "repo": "Chris-Venson/palm-health-monitoring-prods2",
+  "tag": "data-kesehatan",
+  "kecamatan": {
+    "pendalian_iv_koto": {
+      "ts.bin": {
+        "size": 158854775,
+        "sha256": "828ebdffb527dd63709de83495afe351560329521727801f97cf102dc179137c",
+        "parts": [
+          {
+            "asset": "pendalian_iv_koto.ts.bin.part00",
+            "size": 158854775,
+            "sha256": "828ebdffb527dd63709de83495afe351560329521727801f97cf102dc179137c"
+          }
+        ]
+      },
+      "ts_meta.npz": {
+        "size": 317672,
+        "sha256": "3867da12754eefa132342b5763dc4d09c76049b5523d108abb0c8ce764e10f74",
+        "parts": [
+          {
+            "asset": "pendalian_iv_koto.ts_meta.npz.part00",
+            "size": 317672,
+            "sha256": "3867da12754eefa132342b5763dc4d09c76049b5523d108abb0c8ce764e10f74"
+          }
+        ]
+      }
+    },
+    "rambah_hilir": {
+      "ts.bin": {
+        "size": 293470409,
+        "sha256": "926b113d32024dde9a38578629487038427241cbaa30875bda8be49377e01ccb",
+        "parts": [
+          {
+            "asset": "rambah_hilir.ts.bin.part00",
+            "size": 293470409,
+            "sha256": "926b113d32024dde9a38578629487038427241cbaa30875bda8be49377e01ccb"
+          }
+        ]
+      },
+      "ts_meta.npz": {
+        "size": 950846,
+        "sha256": "1bd90930b7e6fdadf1c59958023a0f2d6606231d601709d397285171d547a94a",
+        "parts": [
+          {
+            "asset": "rambah_hilir.ts_meta.npz.part00",
+            "size": 950846,
+            "sha256": "1bd90930b7e6fdadf1c59958023a0f2d6606231d601709d397285171d547a94a"
+          }
+        ]
+      }
+    },
+    "ujung_batu": {
+      "ts.bin": {
+        "size": 174097541,
+        "sha256": "cdd7b3dacea0c3ee2df75bfe6a167f45b1ac9125621954003d348f1e929b96af",
+        "parts": [
+          {
+            "asset": "ujung_batu.ts.bin.part00",
+            "size": 174097541,
+            "sha256": "cdd7b3dacea0c3ee2df75bfe6a167f45b1ac9125621954003d348f1e929b96af"
+          }
+        ]
+      },
+      "ts_meta.npz": {
+        "size": 340482,
+        "sha256": "5b9d62dccead4db7d6a59a7a3098472427f4a580709e4ed008f0b73435ff31b5",
+        "parts": [
+          {
+            "asset": "ujung_batu.ts_meta.npz.part00",
+            "size": 340482,
+            "sha256": "5b9d62dccead4db7d6a59a7a3098472427f4a580709e4ed008f0b73435ff31b5"
+          }
+        ]
+      }
+    }
+  }
+}
