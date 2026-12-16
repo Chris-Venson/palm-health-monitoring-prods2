@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 
 try:
-    from backend.anomaly_service import (
+    from backend.tile_utils import (
         CAT_AWAN,
         CAT_BORDERLINE,
         CAT_NORMAL,
@@ -30,7 +30,7 @@ try:
     )
     from backend.geotiff_service import ALL_DISTRICTS, _district_display_name, district_key
 except ImportError:
-    from anomaly_service import (
+    from tile_utils import (
         CAT_AWAN,
         CAT_BORDERLINE,
         CAT_NORMAL,

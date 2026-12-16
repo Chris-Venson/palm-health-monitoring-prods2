@@ -9,7 +9,7 @@ from fastapi import FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 try:
-    from backend.anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
+    from backend.tile_utils import EMPTY_TILE_PNG
     from backend.geotiff_service import (
         available_districts,
         data_version,
@@ -21,7 +21,7 @@ try:
     from backend.metode_baru_service import get_health_registry
     from backend.timeseries_service import get_timeseries_store
 except ImportError:
-    from anomaly_service import EMPTY_TILE_PNG, get_anomaly_dataset
+    from tile_utils import EMPTY_TILE_PNG
     from geotiff_service import (
         available_districts,
         data_version,
@@ -74,7 +74,8 @@ app = FastAPI(title="Palm Health Monitoring API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    # frontend lokal di port berapa pun (localhost / 127.0.0.1)
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -334,103 +335,52 @@ def statistics(
     return calculate_statistics(district, year)
 
 
+# Layer kesehatan sawit memakai METODE BARU (drop vs median drop global + cek 30 hari setelah drop).
+# Data bersifat spasial (lat/lon): tile & pencarian grid menggabungkan semua kecamatan yang tersedia.
+
 @app.get("/api/anomaly-tiles/{z}/{x}/{y}.png")
 def anomaly_tiles(
     z: int,
     x: int,
     y: int,
-    district: str = Query("Rambah Hilir"),
     status: str = Query("all"),
     year: int | None = Query(None, ge=2018, le=2026),
-    method: str = Query("lama", pattern="^(lama|baru)$"),
     min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
-    if method == "baru":
-        # data kesehatan bersifat spasial: tile menggabungkan semua kecamatan yang tersedia
-        png_bytes = get_health_registry().render_tile(
-            z, x, y, status_filter=status, year_filter=year, min_depth=min_depth
-        )
-        return Response(
-            content=png_bytes,
-            media_type="image/png",
-            headers={"Cache-Control": "public, max-age=3600"},
-        )
-
-    dataset = get_anomaly_dataset(district)
-    if dataset is None:
-        return Response(content=EMPTY_TILE_PNG, media_type="image/png")
-
-    png_bytes = dataset.render_tile(z, x, y, status_filter=status, year_filter=year)
+    png_bytes = get_health_registry().render_tile(
+        z, x, y, status_filter=status, year_filter=year, min_depth=min_depth
+    )
     return Response(
         content=png_bytes,
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": "no-store" if png_bytes == EMPTY_TILE_PNG else "public, max-age=3600"},
     )
-
-
-@app.get("/api/anomaly-cell")
-def anomaly_cell(
-    lat: float = Query(...),
-    lon: float = Query(...),
-    district: str = Query("Rambah Hilir"),
-    method: str = Query("lama", pattern="^(lama|baru)$"),
-    min_depth: float = Query(0.0, ge=0.0, le=1.0),
-):
-    if method == "baru":
-        cell = get_health_registry().find_nearest(lat, lon, min_depth=min_depth)
-        return {"found": True, **cell} if cell else {"found": False}
-
-    dataset = get_anomaly_dataset(district)
-    if dataset is None:
-        return {"found": False}
-
-    cell = dataset.find_nearest_cell(lat, lon)
-    if cell is None:
-        return {"found": False}
-    return {"found": True, **cell}
 
 
 @app.get("/api/anomaly-summary")
 def anomaly_summary(
     district: str = Query("Rambah Hilir"),
-    method: str = Query("lama", pattern="^(lama|baru)$"),
     min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
-    if method == "baru":
-        summary = get_health_registry().summary(normalize_district_name(district), min_depth)
-        if summary is None:
-            return {"available": False, "district": district}
-        return {"available": True, "district": district, **summary}
-
-    dataset = get_anomaly_dataset(district)
-    if dataset is None:
+    summary = get_health_registry().summary(normalize_district_name(district), min_depth)
+    if summary is None:
         return {"available": False, "district": district}
-    return {"available": True, "district": district, **dataset.summary}
+    return {"available": True, "district": district, **summary}
 
 
 @app.get("/api/cell-detail")
 def cell_detail(
     lat: float = Query(...),
     lon: float = Query(...),
-    district: str = Query("Rambah Hilir"),
     min_depth: float = Query(0.0, ge=0.0, le=1.0),
 ):
-    """Detail satu grid 30 m: deret waktu NDVI/NBR, kejadian drop (metode baru) dan angka metode lama."""
-    # grid terdekat dari kecamatan mana pun yang punya data kesehatan
+    """Detail satu grid 30 m: deret waktu NDVI/NBR dan kejadian drop metode baru."""
     cell = get_health_registry().find_nearest(lat, lon, min_depth=min_depth)
     if cell is None:
         return {"found": False}
 
-    row = cell["row"]
     store = get_timeseries_store(cell["districtSlug"])
-    timeseries = store.analyse(row) if store else None
-
-    # metode lama baru tersedia untuk Rambah Hilir
-    lama_ds = get_anomaly_dataset("Rambah Hilir") if cell["districtSlug"] == "rambah_hilir" else None
-    lama = lama_ds.cell_by_row(row) if lama_ds else None
-    if lama is not None and lama["cellId"] != cell["cellId"]:
-        lama = None  # urutan baris berbeda: jangan tampilkan angka yang salah sel
-
+    timeseries = store.analyse(cell["row"]) if store else None
     return {
         "found": True,
         "cellId": cell["cellId"],
@@ -438,7 +388,6 @@ def cell_detail(
         "latitude": cell["latitude"],
         "longitude": cell["longitude"],
         "metodeBaru": cell,
-        "metodeLama": lama,
         "timeseries": timeseries,
         "timeseriesAvailable": timeseries is not None,
     }

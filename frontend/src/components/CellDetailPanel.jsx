@@ -242,7 +242,6 @@ export default function CellDetailPanel({ detail, loading, error, onClose }) {
   const ts = detail?.timeseries;
   const series = ts?.[index];
   const ring = series?.ringkasan;
-  const lama = detail?.metodeLama?.detail?.[index];
   const baru = detail?.metodeBaru;
   const tahunRusak = index === "ndvi" ? baru?.ndviTahunRusak : baru?.nbrTahunRusak;
   const label = index.toUpperCase();
@@ -393,20 +392,6 @@ export default function CellDetailPanel({ detail, loading, error, onClose }) {
               )}
             </section>
 
-            {lama && (
-              <section className="cell-section">
-                <h4>Metode lama (max drop) · {label}</h4>
-                <div className="cell-stats compact">
-                  <Stat label="Status" value={lama.status || "–"} />
-                  <Stat label="Tanggal max drop (t*)" value={lama.tglDrop || "–"} />
-                  <Stat label="Drop terburuk" value={fmt(lama.worstDrop, 4, true)} />
-                  <Stat label="Median drop diri" value={fmt(lama.medDropDiri, 4, true)} />
-                  <Stat label="Selisih vs diri" value={fmt(lama.selisihDiri, 4, true)} note={`rasio ${fmt(lama.rasioDiri, 2)}×`} />
-                  <Stat label="Median drop global di t*" value={fmt(lama.medDropGlobalT, 4, true)} />
-                  <Stat label="Selisih vs global" value={fmt(lama.selisihGlobal, 4, true)} note={`rasio ${fmt(lama.rasioGlobal, 2)}×`} />
-                </div>
-              </section>
-            )}
           </>
         )}
     </section>

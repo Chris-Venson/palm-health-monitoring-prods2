@@ -1,35 +1,47 @@
-Cara paling cepat (PowerShell, dari folder repo):
-powershell -ExecutionPolicy Bypass -File .\run_webgis.ps1
-Skrip ini membuat backend\venv + npm install kalau belum ada, menjalankan backend (port 8000)
-dan frontend (port 5173) di dua jendela, lalu membuka http://localhost:5173/.
+CARA RUN (perangkat apa pun: Windows / macOS / Linux)
+=====================================================
 
-Cara manual:
+Butuh: Python 3.10+ dan Node.js 18+ (npm). Lalu dari folder repo:
 
-Cara run:
+    python run_webgis.py
 
-Buka 2 cmd, satu di folder backend, satu di folder frontend.
+(Windows juga bisa: powershell -ExecutionPolicy Bypass -File .\run_webgis.ps1)
 
-Misal di gw:
-C:\Users\chris\Documents\UNPAR\Semester 7\Proyek Data Science 2\palm-health-monitoring\backend>
-C:\Users\chris\Documents\UNPAR\Semester 7\Proyek Data Science 2\palm-health-monitoring\frontend>
+Pertama kali skrip ini otomatis:
+  1. membuat backend/venv dan memasang paket backend (backend/requirements.txt),
+  2. npm install di frontend,
+  3. mengunduh data grafik per grid (ts.bin) dari GitHub Release repo ini (bisa beberapa GB),
+  4. menjalankan backend (http://localhost:8000) dan frontend (http://localhost:5173), lalu membuka browser.
+Berikutnya langsung jalan. Ctrl+C untuk mematikan.
+Pilihan: --tanpa-unduh, --backend-port 8000, --frontend-port 5173, --tanpa-browser
 
-Di cmd backend:
-venv\Scripts\activate
-uvicorn main:app --reload --port 8000
+Opsional - citra RGB historis (Sentinel-2, tahun < 2025) lewat Google Earth Engine:
+  salin backend/.env.example jadi backend/.env, isi GEE_PROJECT_ID, lalu login sekali:
+      backend/venv/Scripts/earthengine authenticate      (macOS/Linux: backend/venv/bin/earthengine)
+  Tanpa itu semua fitur lain tetap jalan.
 
-Di cmd frontend:
-npm run dev
 
-Buka http://localhost:5173/
+ISI DATA (backend/data/)
+========================
+- geotiff/sawit_combined_<kecamatan>_2018_2025.tif   klasifikasi sawit tahunan 2018-2025 (ikut git)
+- kesehatan/<kecamatan>/grid.npz                     layer Kesehatan Sawit: tahun rusak per grid 30 m (ikut git)
+- kesehatan/<kecamatan>/ts.bin, ts_meta.npz          deret waktu NDVI/NBR untuk grafik saat grid diklik
+                                                     (TIDAK ikut git; diunduh dari GitHub Release)
+- kesehatan/manifest.json                            daftar & hash aset Release (ikut git)
 
-Layer Kesehatan Sawit punya 2 metode (pilih di legenda):
-- Lama : max drop per piksel (data/hasil_median_murni_delanggu_172k.csv)
-- Baru : drop vs median drop global + cek 30 hari setelah drop (data/kesehatan/<kecamatan>/)
+Layer Kesehatan Sawit memakai metode drop vs median drop global:
+  tahap 1  drop 5-harian dibanding median drop semua grid (z <= -3,5) -> kejadian kandidat
+  tahap 2  selisih terhadap median NDVI/NBR global sesudah drop: naik lagi (dibuang) / datar / makin turun
 
-Data kesehatan per kecamatan ada di backend/data/kesehatan/<kecamatan>/:
-- grid.npz (ikut git): posisi grid + tahun rusak/tersaring, dipakai layer peta.
-- ts.bin + ts_meta.npz (TIDAK ikut git, ~300 MB per 170 ribu grid): deret waktu untuk grafik saat grid diklik.
-  Salin foldernya dari laptop yang punya, atau bangun ulang (butuh pandas):
-python backend/tools/build_kesehatan_dataset.py <slug> --prefix <prefix> --sg-dir "<folder deret waktu>" --baru-dir "<folder hasil metode baru>" [--hasil-piksel <file>]
-  Contoh perintah untuk Rambah Hilir dan kecamatan lain ada di docstring skrip itu.
-Tanpa ts.bin peta tetap jalan, panel grid hanya menampilkan pesan data belum ada.
+
+MENAMBAH / MEMPERBARUI DATA KESEHATAN KECAMATAN
+===============================================
+1. Bangun data webgis dari hasil analisis (butuh pandas):
+     python backend/tools/build_kesehatan_dataset.py <slug> --prefix <prefix> --sg-dir "<folder deret waktu>" --baru-dir "<folder hasil metode baru>"
+   (contoh lengkap ada di docstring skrip itu)
+2. Unggah ts.bin ke GitHub Release supaya perangkat lain bisa mengunduhnya (butuh `gh` login + akses tulis):
+     python backend/tools/data_release.py upload <slug>
+3. Commit grid.npz + manifest.json lalu push.
+
+Klasifikasi sawit dibuat dengan backend/tools/klasifikasi_gee/ (port Python skrip GEE christ2-voting-8-tahun.js;
+perbaikan band 2025 di klasifikasi_gee/perbaikan_2025/).

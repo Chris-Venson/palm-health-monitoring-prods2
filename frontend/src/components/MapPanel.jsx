@@ -193,7 +193,6 @@ export default function MapPanel({
   const [legendMinimized, setLegendMinimized] = useState(false);
   const [anomalyFilter, setAnomalyFilter] = useState("all");
   const [anomalyYearScope, setAnomalyYearScope] = useState("all");
-  const [anomalyMethod, setAnomalyMethod] = useState("baru");
   const [anomalyMinDepth, setAnomalyMinDepth] = useState(0);
   const [cellDetail, setCellDetail] = useState(null);
   const [cellLoading, setCellLoading] = useState(false);
@@ -341,23 +340,17 @@ export default function MapPanel({
               />
             )}
 
-            {/* Layer anomali kesehatan sawit (172k sel 30m dari CSV) */}
+            {/* Layer kesehatan sawit (metode drop vs median drop global, grid 30 m) */}
             {activeLayer === "Kesehatan Sawit" && (
               <TileLayer
-                key={`anomaly-${district}-${anomalyMethod}-${anomalyMinDepth}-${anomalyFilter}-${anomalyYearScope}-${classYear}`}
-                url={`${API_URL}/api/anomaly-tiles/{z}/{x}/{y}.png?district=${encodeURIComponent(
-                  district
-                )}&status=${anomalyFilter}&method=${anomalyMethod}${
-                  anomalyMethod === "baru" ? `&min_depth=${anomalyMinDepth}` : ""
-                }${anomalyYearScope === "selected" ? `&year=${classYear}` : ""}`}
+                key={`anomaly-${anomalyMinDepth}-${anomalyFilter}-${anomalyYearScope}-${classYear}`}
+                url={`${API_URL}/api/anomaly-tiles/{z}/{x}/{y}.png?status=${anomalyFilter}&min_depth=${anomalyMinDepth}${
+                  anomalyYearScope === "selected" ? `&year=${classYear}` : ""
+                }`}
                 opacity={opacity}
                 maxZoom={MAX_ZOOM}
                 maxNativeZoom={MAX_ZOOM}
-                attribution={
-                  anomalyMethod === "baru"
-                    ? "Metode baru: drop vs median drop global (30m)"
-                    : "Deteksi Anomali NDVI & NBR (30m)"
-                }
+                attribution="Kesehatan sawit: drop vs median drop global (30m)"
               />
             )}
 
@@ -503,30 +496,6 @@ export default function MapPanel({
             <div className="map-legend-body">
               {activeLayer === "Kesehatan Sawit" ? (
                 <>
-                  <div className="legend-filter-group">
-                    <small>Metode:</small>
-                    <div className="legend-pill-row">
-                      <button
-                        type="button"
-                        className={`legend-pill ${anomalyMethod === "lama" ? "active" : ""}`}
-                        onClick={() => setAnomalyMethod("lama")}
-                        title="Max drop per piksel (t*)"
-                      >
-                        Lama
-                      </button>
-                      <button
-                        type="button"
-                        className={`legend-pill ${anomalyMethod === "baru" ? "active" : ""}`}
-                        onClick={() => setAnomalyMethod("baru")}
-                        title="Drop vs median drop global + cek 30 hari setelah drop"
-                      >
-                        Baru
-                      </button>
-                    </div>
-                  </div>
-
-                  <hr />
-
                   <span>
                     <i className="legend-dot anomaly-both" />
                     Rusak (NDVI & NBR)
@@ -535,23 +504,10 @@ export default function MapPanel({
                     <i className="legend-dot anomaly-one" />
                     Rusak (Salah Satu)
                   </span>
-                  {anomalyMethod === "baru" ? (
-                    <span>
-                      <i className="legend-dot anomaly-cloud" />
-                      {anomalyMinDepth > 0 ? "Drop tersaring (naik lagi / dangkal)" : "Drop tersaring (naik lagi)"}
-                    </span>
-                  ) : (
-                    <>
-                      <span>
-                        <i className="legend-dot anomaly-borderline" />
-                        Perlu Cek / Borderline
-                      </span>
-                      <span>
-                        <i className="legend-dot anomaly-cloud" />
-                        Gangguan Awan
-                      </span>
-                    </>
-                  )}
+                  <span>
+                    <i className="legend-dot anomaly-cloud" />
+                    {anomalyMinDepth > 0 ? "Drop tersaring (naik lagi / dangkal)" : "Drop tersaring (naik lagi)"}
+                  </span>
                   {anomalyFilter === "all" && (
                     <span>
                       <i className="legend-dot healthy" />
@@ -578,7 +534,7 @@ export default function MapPanel({
                         className={`legend-pill ${anomalyFilter === "all" ? "active" : ""}`}
                         onClick={() => setAnomalyFilter("all")}
                       >
-                        Semua (172k)
+                        Semua
                       </button>
                       <button
                         type="button"
@@ -590,30 +546,28 @@ export default function MapPanel({
                     </div>
                   </div>
 
-                  {anomalyMethod === "baru" && (
-                    <div className="legend-filter-group">
-                      <small>Kedalaman Rusak:</small>
-                      <div className="legend-pill-row">
-                        <button
-                          type="button"
-                          className={`legend-pill ${anomalyMinDepth === 0 ? "active" : ""}`}
-                          onClick={() => setAnomalyMinDepth(0)}
-                        >
-                          Semua
-                        </button>
-                        <button
-                          type="button"
-                          className={`legend-pill ${anomalyMinDepth > 0 ? "active" : ""}`}
-                          onClick={() => setAnomalyMinDepth(0.2)}
-                        >
-                          ≥ 0,2
-                        </button>
-                      </div>
+                  <div className="legend-filter-group">
+                    <small>Kedalaman Rusak:</small>
+                    <div className="legend-pill-row">
+                      <button
+                        type="button"
+                        className={`legend-pill ${anomalyMinDepth === 0 ? "active" : ""}`}
+                        onClick={() => setAnomalyMinDepth(0)}
+                      >
+                        Semua
+                      </button>
+                      <button
+                        type="button"
+                        className={`legend-pill ${anomalyMinDepth > 0 ? "active" : ""}`}
+                        onClick={() => setAnomalyMinDepth(0.2)}
+                      >
+                        ≥ 0,2
+                      </button>
                     </div>
-                  )}
+                  </div>
 
                   <div className="legend-filter-group">
-                    <small>{anomalyMethod === "baru" ? "Tahun Kejadian:" : "Tahun Drop:"}</small>
+                    <small>Tahun Kejadian:</small>
                     <div className="legend-pill-row">
                       <button
                         type="button"

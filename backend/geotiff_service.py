@@ -11,9 +11,9 @@ from rasterio.transform import from_bounds
 from rasterio.warp import Resampling, reproject, transform_bounds, transform_geom
 
 try:
-    from backend.anomaly_service import EMPTY_TILE_PNG, encode_rgba_png
+    from backend.tile_utils import EMPTY_TILE_PNG, encode_rgba_png
 except ImportError:
-    from anomaly_service import EMPTY_TILE_PNG, encode_rgba_png
+    from tile_utils import EMPTY_TILE_PNG, encode_rgba_png
 
 BASE_DIR = Path(__file__).resolve().parent
 GEOTIFF_DIR = BASE_DIR / "data" / "geotiff"
