@@ -1,9 +1,6 @@
-harus ada / install dulu:
-
+# Paket backend (pip install -r backend/requirements.txt)
 earthengine-api
 fastapi
 uvicorn
 rasterio
 numpy
-
-kalo blm install, run di cmd: pip install earthengine-api fastapi uvicorn rasterio numpy

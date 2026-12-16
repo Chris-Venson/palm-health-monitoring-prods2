@@ -1,3 +1,10 @@
+Cara paling cepat (PowerShell, dari folder repo):
+powershell -ExecutionPolicy Bypass -File .\run_webgis.ps1
+Skrip ini membuat backend\venv + npm install kalau belum ada, menjalankan backend (port 8000)
+dan frontend (port 5173) di dua jendela, lalu membuka http://localhost:5173/.
+
+Cara manual:
+
 Cara run:
 
 Buka 2 cmd, satu di folder backend, satu di folder frontend.
